@@ -431,12 +431,15 @@ window.__ModuleLoader__.load({
           const parent = parents[index]
           const existing = after.indexOf(parent)
           if (existing !== -1) {
-            edges.push({ to: existing, color: LANE_COLORS[lane % LANE_COLORS.length] })
+            // A merge edge belongs to the branch it joins, so its corner and
+            // its short run down the target lane use the target lane colour,
+            // not the merge commit's own (usually main) colour.
+            edges.push({ to: existing, color: LANE_COLORS[existing % LANE_COLORS.length] })
             continue
           }
           const target = allocate(after)
           after[target] = parent
-          edges.push({ to: target, color: LANE_COLORS[lane % LANE_COLORS.length] })
+          edges.push({ to: target, color: LANE_COLORS[target % LANE_COLORS.length] })
         }
         rows.push({ commit, lane, before, after, edges })
         lanes = after
