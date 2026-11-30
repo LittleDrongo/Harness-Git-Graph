@@ -649,8 +649,6 @@ window.__ModuleLoader__.load({
     /** The dashed uncommitted-changes card above the graph. */
     function WipCard({ data, open, onToggle, onDiff, t }) {
       const counts = data.status.counts
-      const branch = data.status.branch
-      const clean = counts.total === 0
       const sections = [
         { key: 'conflicted', label: t('wip.conflicted'), files: data.status.entries.filter(entry => entry.kind === 'conflicted') },
         { key: 'staged', label: t('wip.staged'), files: data.status.entries.filter(entry => entry.kind === 'tracked' && entry.x !== '.' && entry.x !== '?') },
@@ -658,28 +656,20 @@ window.__ModuleLoader__.load({
         { key: 'untracked', label: t('wip.untracked'), files: data.status.entries.filter(entry => entry.kind === 'untracked') },
       ]
       const visibleSections = sections.filter(section => section.files.length > 0)
-      const summary = clean
-        ? t('wip.clean')
-        : counts.total === 1 ? t('wip.oneFile') : t('wip.files', { n: counts.total })
-      return h('section', { className: 'gg-wip', 'data-clean': clean ? 'true' : 'false' },
+      const summary = counts.total === 1 ? t('wip.oneFile') : t('wip.files', { n: counts.total })
+      return h('section', { className: 'gg-wip' },
         h('button', {
           type: 'button',
           className: 'gg-wip-head',
           onClick: onToggle,
-          'aria-expanded': open && !clean,
-          disabled: clean,
+          'aria-expanded': open,
         },
         h('span', { className: 'gg-wip-dot' }),
         h('span', { className: 'gg-wip-titles' },
           h('span', { className: 'gg-wip-title' }, t('wip.title')),
-          h('span', { className: 'gg-wip-sub' }, summary),
-          branch.ahead > 0 || branch.behind > 0
-            ? h('span', { className: 'gg-ahead' },
-              branch.ahead > 0 ? h('span', null, `↑ ${t('ahead', { n: branch.ahead })}`) : null,
-              branch.behind > 0 ? h('span', null, `↓ ${t('behind', { n: branch.behind })}`) : null)
-            : null),
-        clean ? null : h(ChevronIcon, { open })),
-        open && !clean
+          h('span', { className: 'gg-wip-sub' }, summary)),
+        h(ChevronIcon, { open })),
+        open
           ? h('div', { className: 'gg-wip-body' },
             visibleSections.map(section => h('div', { className: 'gg-section', key: section.key },
               h('div', { className: 'gg-section-title' },
@@ -1082,6 +1072,11 @@ window.__ModuleLoader__.load({
           : head !== null && head.detached
             ? h('span', { className: 'gg-branch' }, t('detached'))
             : null,
+        head !== null && (head.ahead > 0 || head.behind > 0)
+          ? h('span', { className: 'gg-ahead gg-ahead-toolbar' },
+            head.ahead > 0 ? h('span', null, `↑ ${t('ahead', { n: head.ahead })}`) : null,
+            head.behind > 0 ? h('span', null, `↓ ${t('behind', { n: head.behind })}`) : null)
+          : null,
         h('span', { className: 'gg-toolbar-spacer' }),
         data !== null
           ? h('select', {
@@ -1122,17 +1117,19 @@ window.__ModuleLoader__.load({
                     h('span', null, t('refresh.failed')),
                     h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
                   : null,
-                h(WipCard, {
-                  data,
-                  open: wipOpen,
-                  onToggle: () => setWipOpen(value => !value),
-                  onDiff: (file, section) => {
-                    scrollTopRef.current = scrollRef.current === null ? 0 : scrollRef.current.scrollTop
-                    lastHashRef.current = null
-                    setPanel({ kind: 'diff', file, section })
-                  },
-                  t,
-                }),
+                data.status.counts.total > 0
+                  ? h(WipCard, {
+                    data,
+                    open: wipOpen,
+                    onToggle: () => setWipOpen(value => !value),
+                    onDiff: (file, section) => {
+                      scrollTopRef.current = scrollRef.current === null ? 0 : scrollRef.current.scrollTop
+                      lastHashRef.current = null
+                      setPanel({ kind: 'diff', file, section })
+                    },
+                    t,
+                  })
+                  : null,
                 data.commits.length === 0
                   ? h(EmptyView, { label: branch === '' ? t('empty') : t('empty.filtered') })
                   : h('div', { className: 'gg-rows', onKeyDown: onRowsKeyDown },
@@ -1214,6 +1211,7 @@ window.__ModuleLoader__.load({
 .gg-wip-title { font-weight:600; }
 .gg-wip-sub { color:var(--dsw-alias-label-tertiary); font-size:11px; }
 .gg-ahead { display:inline-flex; gap:8px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-ahead-toolbar { padding:0 2px; white-space:nowrap; }
 .gg-wip-body { padding:0 8px 8px; }
 .gg-section-title { display:flex; align-items:center; gap:6px; padding:6px 2px 3px; color:var(--dsw-alias-label-tertiary); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
 .gg-section-count { margin-left:auto; font-weight:400; }

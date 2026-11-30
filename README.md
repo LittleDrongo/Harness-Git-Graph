@@ -32,7 +32,8 @@ toolbar's refresh control (or `Ctrl+R` while the page has focus) reloads it.
 - **Uncommitted changes** in a collapsible card above the graph: staged,
   unstaged, untracked, and conflicted files, each with its status letter and,
   for tracked files, line counts. Click a file to read its diff (untracked
-  files open as an added file).
+  files open as an added file). The card is omitted while the working tree is
+  clean; ahead/behind stays visible in the toolbar.
 - **Commit details**: click a row for the full message, author, committer,
   parents, and a copyable hash.
 - **Branch filter** to restrict the graph to one local or remote branch, and
