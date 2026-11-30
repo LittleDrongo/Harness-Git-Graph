@@ -471,23 +471,29 @@ window.__ModuleLoader__.load({
     }
 
     /** One row's graph drawing. */
-    function GraphCell({ row, rowIndex, laneWidth, width, positions }) {
+    function GraphCell({ row, rowIndex, laneWidth, width, positions, scope, scopes }) {
       const xOf = lane => GRAPH_PAD + lane * laneWidth
       const mid = ROW_H / 2
       const segmentList = []
+      const scopeOf = hash => (hash === null || hash === undefined ? 'local' : (scopes.get(hash) || 'local'))
+      const opacityOf = value => (value === 'remote' ? 0.5 : 1)
+      const commitOpacity = opacityOf(scope)
       const length = Math.max(row.before.length, row.after.length)
       for (let lane = 0; lane < length; lane += 1) {
         const beforeVertical = row.beforeVertical[lane] === true
         const afterVertical = row.afterVertical[lane] === true
         if (lane === row.lane) continue
         const color = LANE_COLORS[lane % LANE_COLORS.length]
+        const laneHash = row.after[lane] !== null && row.after[lane] !== undefined ? row.after[lane] : row.before[lane]
+        const laneOpacity = opacityOf(scopeOf(laneHash))
         if (beforeVertical && afterVertical) {
-          segmentList.push({ d: `M ${xOf(lane)} 0 L ${xOf(lane)} ${ROW_H}`, color, width: 1.6 })
+          segmentList.push({ d: `M ${xOf(lane)} 0 L ${xOf(lane)} ${ROW_H}`, color, width: 1.6, opacity: laneOpacity })
         } else if (beforeVertical) {
           segmentList.push({
             d: `M ${xOf(lane)} 0 C ${xOf(lane)} ${mid * 0.55}, ${xOf(row.lane)} ${mid * 0.55}, ${xOf(row.lane)} ${mid}`,
             color,
             width: 1.6,
+            opacity: laneOpacity,
           })
         }
       }
@@ -496,6 +502,7 @@ window.__ModuleLoader__.load({
           d: `M ${xOf(row.lane)} 0 L ${xOf(row.lane)} ${mid - 5}`,
           color: LANE_COLORS[row.lane % LANE_COLORS.length],
           width: 1.6,
+          opacity: commitOpacity,
         })
       }
       if (row.afterVertical[row.lane] === true) {
@@ -503,6 +510,7 @@ window.__ModuleLoader__.load({
           d: `M ${xOf(row.lane)} ${mid + 5} L ${xOf(row.lane)} ${ROW_H}`,
           color: LANE_COLORS[row.lane % LANE_COLORS.length],
           width: 1.6,
+          opacity: commitOpacity,
         })
       }
       for (const edge of row.edges) {
@@ -520,10 +528,12 @@ window.__ModuleLoader__.load({
         // Approach the parent at an angle: a vertical tangent would leave a
         // short dead-looking stub above a branch's first commit.
         const endX = x2 - (x2 - x1) * 0.35
+        const edgeRemote = scope === 'remote' || scopeOf(edge.parent) === 'remote'
         segmentList.push({
           d: `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${endX} ${y2 - bend}, ${x2} ${y2}`,
           color: edge.color,
           width: 2,
+          opacity: edgeRemote ? 0.5 : 1,
         })
       }
       const color = LANE_COLORS[row.lane % LANE_COLORS.length]
@@ -542,6 +552,7 @@ window.__ModuleLoader__.load({
         stroke: segment.color,
         strokeWidth: segment.width,
         strokeLinecap: 'round',
+        opacity: segment.opacity === undefined ? 1 : segment.opacity,
       })),
       row.commit.isHead === true
         ? h('path', {
@@ -561,6 +572,7 @@ window.__ModuleLoader__.load({
         fill: color,
         stroke: 'none',
         strokeWidth: 0,
+        opacity: commitOpacity,
       }))
     }
 
@@ -585,7 +597,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One commit row. */
-    function CommitRow({ row, index, laneWidth, graphWidth, selected, scope, positions, onOpen, onFocus, tabIndex, t }) {
+    function CommitRow({ row, index, laneWidth, graphWidth, selected, scope, scopes, positions, onOpen, onFocus, tabIndex, t }) {
       const commit = row.commit
       const color = LANE_COLORS[row.lane % LANE_COLORS.length]
       const refsLabel = Array.isArray(commit.refs) && commit.refs.length > 0
@@ -608,7 +620,7 @@ window.__ModuleLoader__.load({
         title: commit.subject || shortHash(commit.hash),
       },
       h('span', { className: 'gg-graph-cell' },
-        h(GraphCell, { row, rowIndex: index, laneWidth, width: graphWidth, positions })),
+        h(GraphCell, { row, rowIndex: index, laneWidth, width: graphWidth, positions, scope, scopes })),
       h('span', { className: 'gg-main' },
         h('span', { className: 'gg-line' },
           h(RefChips, { refs: commit.refs, color, t }),
@@ -1115,6 +1127,7 @@ window.__ModuleLoader__.load({
                       graphWidth,
                       selected: false,
                       scope: scopes.get(row.commit.hash) || 'local',
+                      scopes,
                       positions: layout.positions,
                       tabIndex: index === focusIndex ? 0 : -1,
                       onFocus: setFocusIndex,
@@ -1202,9 +1215,10 @@ window.__ModuleLoader__.load({
 .gg-row { display:flex; align-items:center; width:100%; height:40px; min-height:40px; padding:0 8px 0 0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .gg-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .gg-row[data-selected="true"] { background:var(--dsw-alias-bg-layer-2); }
-.gg-row[data-scope="remote"] { opacity:.55; }
-.gg-row[data-scope="remote"]:hover, .gg-row[data-scope="remote"]:focus-visible { opacity:1; }
-.gg-row[data-head="true"] { opacity:1; background:var(--dsw-alias-bg-layer-2); }
+.gg-row[data-scope="remote"] .gg-main { opacity:.62; }
+.gg-row[data-scope="remote"]:hover .gg-main, .gg-row[data-scope="remote"]:focus-visible .gg-main { opacity:1; }
+.gg-row[data-head="true"] { background:var(--dsw-alias-bg-layer-2); }
+.gg-row[data-head="true"] .gg-main { opacity:1; }
 .gg-row[data-head="true"] .gg-subject { font-weight:600; }
 .gg-row[data-head="true"] .gg-meta { color:var(--dsw-alias-label-secondary); }
 .gg-graph-cell { flex:0 0 auto; display:flex; align-items:center; height:40px; }
