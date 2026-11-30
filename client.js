@@ -399,6 +399,7 @@ window.__ModuleLoader__.load({
     function computeLayout(commits) {
       const rows = []
       let lanes = []
+      let vertical = []
       const allocate = list => {
         for (let index = 0; index < list.length; index += 1) {
           if (list[index] === null || list[index] === undefined) return index
@@ -408,24 +409,36 @@ window.__ModuleLoader__.load({
       }
       for (const commit of commits) {
         const before = lanes.slice()
+        const beforeVertical = vertical.slice()
         let lane = before.indexOf(commit.hash)
         if (lane === -1) {
           lane = allocate(lanes)
           lanes[lane] = commit.hash
           before[lane] = null
+          beforeVertical[lane] = false
+          vertical[lane] = false
         }
         const after = lanes.slice()
+        const afterVertical = vertical.slice()
         for (let index = 0; index < after.length; index += 1) {
-          if (index !== lane && after[index] === commit.hash) after[index] = null
+          if (index !== lane && after[index] === commit.hash) {
+            after[index] = null
+            afterVertical[index] = false
+          }
         }
         const parents = Array.isArray(commit.parents) ? commit.parents : []
         const edges = []
         after[lane] = null
+        afterVertical[lane] = false
         const first = parents[0]
         if (first !== undefined) {
           const existing = after.indexOf(first)
-          if (existing !== -1) edges.push({ to: existing, parent: first, color: LANE_COLORS[lane % LANE_COLORS.length] })
-          else after[lane] = first
+          if (existing !== -1) {
+            edges.push({ to: existing, parent: first, color: LANE_COLORS[lane % LANE_COLORS.length] })
+          } else {
+            after[lane] = first
+            afterVertical[lane] = true
+          }
         }
         for (let index = 1; index < parents.length; index += 1) {
           const parent = parents[index]
@@ -439,10 +452,14 @@ window.__ModuleLoader__.load({
           }
           const target = allocate(after)
           after[target] = parent
+          // The branch starts here: its line arrives through the long curve,
+          // so no vertical pass-through runs above the parent commit.
+          afterVertical[target] = false
           edges.push({ to: target, parent, color: LANE_COLORS[target % LANE_COLORS.length] })
         }
-        rows.push({ commit, lane, before, after, edges })
+        rows.push({ commit, lane, before, after, beforeVertical, afterVertical, edges })
         lanes = after
+        vertical = afterVertical
       }
       let maxLanes = 1
       for (const row of rows) maxLanes = Math.max(maxLanes, row.before.length, row.after.length)
@@ -460,13 +477,13 @@ window.__ModuleLoader__.load({
       const segmentList = []
       const length = Math.max(row.before.length, row.after.length)
       for (let lane = 0; lane < length; lane += 1) {
-        const before = row.before[lane]
-        const after = row.after[lane]
+        const beforeVertical = row.beforeVertical[lane] === true
+        const afterVertical = row.afterVertical[lane] === true
         if (lane === row.lane) continue
         const color = LANE_COLORS[lane % LANE_COLORS.length]
-        if (before !== null && before !== undefined && after !== null && after !== undefined) {
+        if (beforeVertical && afterVertical) {
           segmentList.push({ d: `M ${xOf(lane)} 0 L ${xOf(lane)} ${ROW_H}`, color, width: 1.6 })
-        } else if (before !== null && before !== undefined) {
+        } else if (beforeVertical) {
           segmentList.push({
             d: `M ${xOf(lane)} 0 C ${xOf(lane)} ${mid * 0.55}, ${xOf(row.lane)} ${mid * 0.55}, ${xOf(row.lane)} ${mid}`,
             color,
@@ -474,15 +491,14 @@ window.__ModuleLoader__.load({
           })
         }
       }
-      if (row.before[row.lane] !== null && row.before[row.lane] !== undefined) {
+      if (row.beforeVertical[row.lane] === true) {
         segmentList.push({
           d: `M ${xOf(row.lane)} 0 L ${xOf(row.lane)} ${mid - 5}`,
           color: LANE_COLORS[row.lane % LANE_COLORS.length],
           width: 1.6,
         })
       }
-      const first = Array.isArray(row.commit.parents) ? row.commit.parents[0] : undefined
-      if (first !== undefined && row.after[row.lane] === first) {
+      if (row.afterVertical[row.lane] === true) {
         segmentList.push({
           d: `M ${xOf(row.lane)} ${mid + 5} L ${xOf(row.lane)} ${ROW_H}`,
           color: LANE_COLORS[row.lane % LANE_COLORS.length],
@@ -501,8 +517,11 @@ window.__ModuleLoader__.load({
         const x1 = xOf(row.lane)
         const x2 = xOf(parent.lane)
         const bend = Math.min(14, (y2 - y1) / 2)
+        // Approach the parent at an angle: a vertical tangent would leave a
+        // short dead-looking stub above a branch's first commit.
+        const endX = x2 - (x2 - x1) * 0.35
         segmentList.push({
-          d: `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`,
+          d: `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${endX} ${y2 - bend}, ${x2} ${y2}`,
           color: edge.color,
           width: 2,
         })
