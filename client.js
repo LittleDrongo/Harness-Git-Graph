@@ -1,0 +1,1294 @@
+/**
+ * Git graph — browser half.
+ *
+ * Registers one right-Sidebar tab type (`git-graph`), its guide card, an
+ * optional shortcut, the tab body, and the tab-chip title. Repository data
+ * comes from this plugin's Host route `/git-graph/*`; nothing is computed from
+ * another plugin's DOM.
+ *
+ * The visual language follows mhutchie/vscode-git-graph (MIT): a lane-based
+ * commit graph, coloured ref labels, and a dashed "uncommitted changes" node.
+ * This module is an independent implementation written for the DSH slot API.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/git-graph',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { Fragment, useCallback, useEffect, useMemo, useRef, useState } = React
+
+    const NS = 'gitGraph'
+    const ID = '@local/git-graph'
+    const KIND = 'git-graph'
+    const ROUTE = '/git-graph'
+    const REFRESH_MS = 10_000
+    const INITIAL_LIMIT = 300
+    const LIMIT_STEP = 300
+    const MAX_LIMIT = 2000
+    // Must match `.gg-row` / `.gg-graph-cell` height, or lane lines break between rows.
+    const ROW_H = 40
+    const LANE_W = 15
+    const GRAPH_PAD = 12
+
+    /** The palette Git Graph ships with, reused for lane colours. */
+    const LANE_COLORS = [
+      '#0085d9', '#d9008f', '#00d90a', '#d98500', '#a300d9', '#ff0000',
+      '#00d9cc', '#e138e8', '#85d900', '#dc5b23', '#6f24d6', '#ffcc00',
+    ]
+
+    const EN = {
+      'type.label': 'Git',
+      'guide.title': 'Git graph',
+      'guide.description': 'Every branch, commits, and uncommitted changes',
+      'shortcut.label': 'Open Git graph',
+      'shortcut.noSession': 'Open a session with a working directory first',
+      'repo.label': 'Repository',
+      'filter.label': 'Filter branches',
+      'filter.all': 'All branches',
+      'filter.heads': 'Local branches',
+      'filter.remotes': 'Remote branches',
+      'refresh': 'Refresh',
+      'loading': 'Reading repository…',
+      'noWorkspace': 'This session has no working directory.',
+      'noWorkspaceHint': 'Open a workspace folder, then reopen this tab.',
+      'notRepo': 'Not a Git repository',
+      'notRepoHint': 'Run git init in this folder, or open a folder inside a repository.',
+      'gitMissing': 'Git was not found on PATH',
+      'gitMissingHint': 'Install Git and restart the harness.',
+      'retry': 'Retry',
+      'empty': 'No commits yet',
+      'empty.filtered': 'No commits on this branch',
+      'detached': 'Detached HEAD',
+      'wip.title': 'Uncommitted changes',
+      'wip.clean': 'Working tree clean',
+      'wip.staged': 'Staged',
+      'wip.unstaged': 'Unstaged',
+      'wip.untracked': 'Untracked',
+      'wip.conflicted': 'Conflicts',
+      'wip.files': '{n} files',
+      'wip.oneFile': '1 file',
+      'ahead': '{n} ahead',
+      'behind': '{n} behind',
+      'back': 'Back',
+      'copyHash': 'Copy hash',
+      'copied': 'Copied',
+      'parents': 'Parents',
+      'author': 'Author',
+      'committed': 'Committed',
+      'committer': 'Committer',
+      'message': 'Message',
+      'diff.loading': 'Reading diff…',
+      'diff.binary': 'Binary file — no text diff',
+      'diff.empty': 'No changes to show',
+      'diff.truncated': 'Diff truncated at 500 KB',
+      'diff.untracked': 'Untracked file',
+      'diff.label': 'Diff',
+      'detail.loading': 'Reading commit…',
+      'more': 'Load more commits',
+      'limit.reached': 'Commit limit reached',
+      'truncated': 'Showing the first {n} commits',
+      'refresh.failed': 'Could not refresh the repository',
+      'commits.count': '{n} commits',
+      'time.now': 'now',
+      'time.minutes': '{n}m',
+      'time.hours': '{n}h',
+      'time.days': '{n}d',
+      'error.title': 'Could not read the repository',
+      'error.commit': 'Could not load this commit',
+      'error.diff': 'Could not load this diff',
+      'error.retry': 'Try again',
+      'status.modified': 'Modified',
+      'status.added': 'Added',
+      'status.deleted': 'Deleted',
+      'status.renamed': 'Renamed',
+      'status.copied': 'Copied',
+      'status.typechange': 'Type changed',
+      'status.unmerged': 'Unmerged',
+      'status.untracked': 'Untracked',
+      'status.changed': 'Changed',
+    }
+
+    const RU = {
+      'type.label': 'Git',
+      'guide.title': 'Граф Git',
+      'guide.description': 'Все ветки, коммиты и незакоммиченные изменения',
+      'shortcut.label': 'Открыть граф Git',
+      'shortcut.noSession': 'Сначала откройте сессию с рабочей папкой',
+      'repo.label': 'Репозиторий',
+      'filter.label': 'Фильтр веток',
+      'filter.all': 'Все ветки',
+      'filter.heads': 'Локальные ветки',
+      'filter.remotes': 'Удалённые ветки',
+      'refresh': 'Обновить',
+      'loading': 'Чтение репозитория…',
+      'noWorkspace': 'У этой сессии нет рабочей папки.',
+      'noWorkspaceHint': 'Откройте папку проекта и снова откройте эту вкладку.',
+      'notRepo': 'Это не репозиторий Git',
+      'notRepoHint': 'Выполните git init в этой папке или откройте папку внутри репозитория.',
+      'gitMissing': 'Git не найден в PATH',
+      'gitMissingHint': 'Установите Git и перезапустите harness.',
+      'retry': 'Повторить',
+      'empty': 'Коммитов пока нет',
+      'empty.filtered': 'В этой ветке нет коммитов',
+      'detached': 'Отсоединённый HEAD',
+      'wip.title': 'Незакоммиченные изменения',
+      'wip.clean': 'Рабочее дерево чисто',
+      'wip.staged': 'В индексе',
+      'wip.unstaged': 'В рабочем дереве',
+      'wip.untracked': 'Неотслеживаемые',
+      'wip.conflicted': 'Конфликты',
+      'wip.files': 'Файлов: {n}',
+      'wip.oneFile': '1 файл',
+      'ahead': 'Впереди: {n}',
+      'behind': 'Позади: {n}',
+      'back': 'Назад',
+      'copyHash': 'Копировать хеш',
+      'copied': 'Скопировано',
+      'parents': 'Родители',
+      'author': 'Автор',
+      'committed': 'Создан',
+      'committer': 'Коммиттер',
+      'message': 'Сообщение',
+      'diff.loading': 'Чтение диффа…',
+      'diff.binary': 'Бинарный файл — текстового диффа нет',
+      'diff.empty': 'Изменений нет',
+      'diff.truncated': 'Дифф обрезан на 500 КБ',
+      'diff.untracked': 'Неотслеживаемый файл',
+      'diff.label': 'Дифф',
+      'detail.loading': 'Чтение коммита…',
+      'more': 'Загрузить ещё коммиты',
+      'limit.reached': 'Достигнут предел коммитов',
+      'truncated': 'Показаны первые {n} коммитов',
+      'refresh.failed': 'Не удалось обновить репозиторий',
+      'commits.count': 'Коммитов: {n}',
+      'time.now': 'сейчас',
+      'time.minutes': '{n} мин',
+      'time.hours': '{n} ч',
+      'time.days': '{n} дн',
+      'error.title': 'Не удалось прочитать репозиторий',
+      'error.commit': 'Не удалось загрузить коммит',
+      'error.diff': 'Не удалось загрузить дифф',
+      'error.retry': 'Попробовать снова',
+      'status.modified': 'Изменён',
+      'status.added': 'Добавлен',
+      'status.deleted': 'Удалён',
+      'status.renamed': 'Переименован',
+      'status.copied': 'Скопирован',
+      'status.typechange': 'Сменился тип',
+      'status.unmerged': 'Не слит',
+      'status.untracked': 'Неотслеживаемый',
+      'status.changed': 'Изменён',
+    }
+
+    const ZH = {
+      'type.label': 'Git',
+      'guide.title': 'Git 图谱',
+      'guide.description': '所有分支、提交与未提交的更改',
+      'shortcut.label': '打开 Git 图谱',
+      'shortcut.noSession': '请先打开带工作目录的会话',
+      'repo.label': '仓库',
+      'filter.label': '筛选分支',
+      'filter.all': '所有分支',
+      'filter.heads': '本地分支',
+      'filter.remotes': '远程分支',
+      'refresh': '刷新',
+      'loading': '正在读取仓库…',
+      'noWorkspace': '此会话没有工作目录。',
+      'noWorkspaceHint': '打开工作区文件夹后重新打开此标签页。',
+      'notRepo': '不是 Git 仓库',
+      'notRepoHint': '在此文件夹运行 git init，或打开仓库内的文件夹。',
+      'gitMissing': '未在 PATH 中找到 Git',
+      'gitMissingHint': '安装 Git 后重启 harness。',
+      'retry': '重试',
+      'empty': '还没有提交',
+      'empty.filtered': '此分支没有提交',
+      'detached': '分离的 HEAD',
+      'wip.title': '未提交的更改',
+      'wip.clean': '工作区干净',
+      'wip.staged': '已暂存',
+      'wip.unstaged': '未暂存',
+      'wip.untracked': '未跟踪',
+      'wip.conflicted': '冲突',
+      'wip.files': '{n} 个文件',
+      'wip.oneFile': '1 个文件',
+      'ahead': '领先 {n}',
+      'behind': '落后 {n}',
+      'back': '返回',
+      'copyHash': '复制哈希',
+      'copied': '已复制',
+      'parents': '父提交',
+      'author': '作者',
+      'committed': '提交时间',
+      'committer': '提交者',
+      'message': '消息',
+      'diff.loading': '正在读取差异…',
+      'diff.binary': '二进制文件 — 无文本差异',
+      'diff.empty': '没有可显示的更改',
+      'diff.truncated': '差异已在 500 KB 处截断',
+      'diff.untracked': '未跟踪文件',
+      'diff.label': '差异',
+      'detail.loading': '正在读取提交…',
+      'more': '加载更多提交',
+      'limit.reached': '已达提交上限',
+      'truncated': '显示前 {n} 个提交',
+      'refresh.failed': '无法刷新仓库',
+      'commits.count': '{n} 个提交',
+      'time.now': '刚刚',
+      'time.minutes': '{n} 分钟',
+      'time.hours': '{n} 小时',
+      'time.days': '{n} 天',
+      'error.title': '无法读取仓库',
+      'error.commit': '无法加载该提交',
+      'error.diff': '无法加载该差异',
+      'error.retry': '重试',
+      'status.modified': '已修改',
+      'status.added': '已添加',
+      'status.deleted': '已删除',
+      'status.renamed': '已重命名',
+      'status.copied': '已复制',
+      'status.typechange': '类型已更改',
+      'status.unmerged': '未合并',
+      'status.untracked': '未跟踪',
+      'status.changed': '已更改',
+    }
+
+    /** The guide card artwork: a small branch graph. */
+    function GuideArtworkGitGraph() {
+      return h('svg', { viewBox: '0 0 20 20', width: 20, height: 20, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M6 4.5v11', stroke: '#4D93F8', strokeWidth: 1.8, strokeLinecap: 'round' }),
+        h('path', { d: 'M6 10c3.4 0 5.6-1.9 7-4.4', stroke: '#E138E8', strokeWidth: 1.8, strokeLinecap: 'round' }),
+        h('path', { d: 'M6 12.2c3.4 0 5.6 1.5 7 3.3', stroke: '#22C55E', strokeWidth: 1.8, strokeLinecap: 'round' }),
+        h('circle', { cx: 6, cy: 4.5, r: 2, fill: '#4D93F8' }),
+        h('circle', { cx: 6, cy: 15.5, r: 2, fill: '#4D93F8' }),
+        h('circle', { cx: 13.6, cy: 5.2, r: 2, fill: '#E138E8' }),
+        h('circle', { cx: 13.6, cy: 15.5, r: 2, fill: '#22C55E' }),
+      )
+    }
+
+    function BranchIcon({ size = 14 }) {
+      return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M5 2.5v11', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M5 8c2.8 0 4.5-1.6 5.6-3.6', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('path', { d: 'M5 9.6c2.8 0 4.5 1.3 5.6 2.7', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
+        h('circle', { cx: 5, cy: 2.5, r: 1.4, fill: 'currentColor' }),
+        h('circle', { cx: 5, cy: 13.5, r: 1.4, fill: 'currentColor' }),
+        h('circle', { cx: 11, cy: 4, r: 1.4, fill: 'currentColor' }),
+        h('circle', { cx: 11, cy: 12.6, r: 1.4, fill: 'currentColor' }),
+      )
+    }
+
+    function RefreshIcon({ size = 14 }) {
+      return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M13 8a5 5 0 1 1-1.5-3.6', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+        h('path', { d: 'M13 2.6V5h-2.4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function ChevronIcon({ open }) {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true, style: { transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .12s ease' } },
+        h('path', { d: 'M6 4l4 4-4 4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function BackIcon() {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M10 3L5 8l5 5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function CopyIcon() {
+      return h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, fill: 'none', 'aria-hidden': true },
+        h('rect', { x: 5, y: 5, width: 8, height: 8, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.2 }),
+        h('path', { d: 'M11 5V3.8A1.3 1.3 0 0 0 9.7 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.9A1.3 1.3 0 0 0 3.8 11H5', stroke: 'currentColor', strokeWidth: 1.2 }),
+      )
+    }
+
+    /** Shorten a hash for display. */
+    function shortHash(hash) {
+      return typeof hash === 'string' ? hash.slice(0, 7) : ''
+    }
+
+    /** Format an absolute date for a tooltip. */
+    function formatDate(seconds) {
+      const date = new Date(Number(seconds) * 1000)
+      if (Number.isNaN(date.getTime())) return ''
+      return date.toLocaleString()
+    }
+
+    /** Relative time using the plugin's own vocabulary. */
+    function relativeTime(seconds, t) {
+      const value = Number(seconds)
+      if (!Number.isFinite(value) || value <= 0) return ''
+      const diff = Math.max(0, Math.floor(Date.now() / 1000) - value)
+      if (diff < 60) return t('time.now')
+      if (diff < 3600) return t('time.minutes', { n: Math.floor(diff / 60) })
+      if (diff < 86400) return t('time.hours', { n: Math.floor(diff / 3600) })
+      if (diff < 86400 * 30) return t('time.days', { n: Math.floor(diff / 86400) })
+      return new Date(value * 1000).toLocaleDateString()
+    }
+
+    /** Build one API URL for this plugin's Host route. */
+    function apiUrl(endpoint, params) {
+      const url = new URL(`${ROUTE}/${endpoint}`, window.location.origin)
+      for (const [key, value] of Object.entries(params)) {
+        if (value === undefined || value === null || value === '') continue
+        url.searchParams.set(key, String(value))
+      }
+      return url.toString()
+    }
+
+    /** Fetch JSON and fold transport failures into the `{ ok: false }` shape. */
+    async function fetchJson(endpoint, params, signal) {
+      let response
+      try {
+        response = await fetch(apiUrl(endpoint, params), {
+          signal,
+          cache: 'no-store',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+        })
+      } catch (error) {
+        if (error !== null && error !== undefined && error.name === 'AbortError') throw error
+        return { ok: false, code: 'network', message: error instanceof Error ? error.message : String(error) }
+      }
+      try {
+        return await response.json()
+      } catch {
+        return { ok: false, code: 'bad-response', message: `HTTP ${response.status}` }
+      }
+    }
+
+    /**
+     * Classify each visible commit by the refs that can reach it: `local` when
+     * a local branch or HEAD reaches it, `remote` when only remote branches do,
+     * and `none` for tag-only or otherwise unreferenced history.
+     */
+    function computeScopes(commits, refs, headHash) {
+      const byHash = new Map(commits.map(commit => [commit.hash, commit]))
+      const reach = tips => {
+        const seen = new Set()
+        const stack = tips.filter(hash => byHash.has(hash))
+        while (stack.length > 0) {
+          const hash = stack.pop()
+          if (seen.has(hash)) continue
+          seen.add(hash)
+          const commit = byHash.get(hash)
+          for (const parent of commit.parents) {
+            if (byHash.has(parent) && !seen.has(parent)) stack.push(parent)
+          }
+        }
+        return seen
+      }
+      const localTips = refs.heads.map(ref => ref.hash)
+      if (typeof headHash === 'string' && headHash !== '') localTips.push(headHash)
+      const local = reach(localTips)
+      const remote = reach(refs.remotes.map(ref => ref.hash))
+      const scopes = new Map()
+      for (const commit of commits) {
+        scopes.set(commit.hash, local.has(commit.hash) ? 'local' : remote.has(commit.hash) ? 'remote' : 'none')
+      }
+      return scopes
+    }
+
+    /**
+     * Assign commits to lanes and derive the SVG segments of one row.
+     * Lanes are append-only while they stay active, so every line stays on its
+     * column until the commit it waits for arrives; a merge moves into a free
+     * column at the child row.
+     */
+    function computeLayout(commits) {
+      const rows = []
+      let lanes = []
+      const allocate = list => {
+        for (let index = 0; index < list.length; index += 1) {
+          if (list[index] === null || list[index] === undefined) return index
+        }
+        list.push(null)
+        return list.length - 1
+      }
+      for (const commit of commits) {
+        const before = lanes.slice()
+        let lane = before.indexOf(commit.hash)
+        if (lane === -1) {
+          lane = allocate(lanes)
+          lanes[lane] = commit.hash
+          before[lane] = null
+        }
+        const after = lanes.slice()
+        for (let index = 0; index < after.length; index += 1) {
+          if (index !== lane && after[index] === commit.hash) after[index] = null
+        }
+        const parents = Array.isArray(commit.parents) ? commit.parents : []
+        const edges = []
+        after[lane] = null
+        const first = parents[0]
+        if (first !== undefined) {
+          const existing = after.indexOf(first)
+          if (existing !== -1) edges.push({ to: existing, color: LANE_COLORS[lane % LANE_COLORS.length] })
+          else after[lane] = first
+        }
+        for (let index = 1; index < parents.length; index += 1) {
+          const parent = parents[index]
+          const existing = after.indexOf(parent)
+          if (existing !== -1) {
+            edges.push({ to: existing, color: LANE_COLORS[lane % LANE_COLORS.length] })
+            continue
+          }
+          const target = allocate(after)
+          after[target] = parent
+          edges.push({ to: target, color: LANE_COLORS[lane % LANE_COLORS.length] })
+        }
+        rows.push({ commit, lane, before, after, edges })
+        lanes = after
+      }
+      let maxLanes = 1
+      for (const row of rows) maxLanes = Math.max(maxLanes, row.before.length, row.after.length)
+      return { rows, maxLanes }
+    }
+
+    /** One row's graph drawing. */
+    function GraphCell({ row, laneWidth, width }) {
+      const xOf = lane => GRAPH_PAD + lane * laneWidth
+      const mid = ROW_H / 2
+      const curve = Math.min(8, mid)
+      const segmentList = []
+      const length = Math.max(row.before.length, row.after.length)
+      for (let lane = 0; lane < length; lane += 1) {
+        const before = row.before[lane]
+        const after = row.after[lane]
+        if (lane === row.lane) continue
+        const color = LANE_COLORS[lane % LANE_COLORS.length]
+        if (before !== null && before !== undefined && after !== null && after !== undefined) {
+          segmentList.push({ d: `M ${xOf(lane)} 0 L ${xOf(lane)} ${ROW_H}`, color, width: 1.6 })
+        } else if (before !== null && before !== undefined) {
+          segmentList.push({
+            d: `M ${xOf(lane)} 0 C ${xOf(lane)} ${mid * 0.55}, ${xOf(row.lane)} ${mid * 0.55}, ${xOf(row.lane)} ${mid}`,
+            color,
+            width: 1.6,
+          })
+        }
+      }
+      if (row.before[row.lane] !== null && row.before[row.lane] !== undefined) {
+        segmentList.push({
+          d: `M ${xOf(row.lane)} 0 L ${xOf(row.lane)} ${mid - 5}`,
+          color: LANE_COLORS[row.lane % LANE_COLORS.length],
+          width: 1.6,
+        })
+      }
+      const first = Array.isArray(row.commit.parents) ? row.commit.parents[0] : undefined
+      if (first !== undefined && row.after[row.lane] === first) {
+        segmentList.push({
+          d: `M ${xOf(row.lane)} ${mid + 5} L ${xOf(row.lane)} ${ROW_H}`,
+          color: LANE_COLORS[row.lane % LANE_COLORS.length],
+          width: 1.6,
+        })
+      }
+      for (const edge of row.edges) {
+        const targetX = xOf(edge.to)
+        segmentList.push({
+          d: `M ${xOf(row.lane)} ${mid} C ${xOf(row.lane)} ${mid + curve}, ${targetX} ${mid + curve}, ${targetX} ${mid + curve}`,
+          color: edge.color,
+          width: 1.8,
+        })
+        segmentList.push({ d: `M ${targetX} ${mid + curve} L ${targetX} ${ROW_H}`, color: edge.color, width: 1.6 })
+      }
+      const color = LANE_COLORS[row.lane % LANE_COLORS.length]
+      const merge = Array.isArray(row.commit.parents) && row.commit.parents.length > 1
+      return h('svg', {
+        width,
+        height: ROW_H,
+        viewBox: `0 0 ${width} ${ROW_H}`,
+        'aria-hidden': true,
+        focusable: 'false',
+        style: { display: 'block', overflow: 'hidden' },
+      },
+      segmentList.map((segment, index) => h('path', {
+        key: `s${index}`,
+        d: segment.d,
+        fill: 'none',
+        stroke: segment.color,
+        strokeWidth: segment.width,
+        strokeLinecap: 'round',
+      })),
+      row.commit.isHead === true
+        ? h(Fragment, null,
+          h('circle', { cx: xOf(row.lane), cy: mid, r: 11, fill: 'none', stroke: color, strokeWidth: 1, opacity: 0.18 }),
+          h('circle', { cx: xOf(row.lane), cy: mid, r: 8.5, fill: 'none', stroke: color, strokeWidth: 1.5, opacity: 0.9 }))
+        : null,
+      h('circle', {
+        cx: xOf(row.lane),
+        cy: mid,
+        r: 4.5,
+        fill: merge ? 'var(--dsw-alias-bg-base)' : color,
+        stroke: merge ? color : 'none',
+        strokeWidth: merge ? 2 : 0,
+      }))
+    }
+
+    /** Reference labels on a commit row. */
+    function RefChips({ refs, color, t }) {
+      if (!Array.isArray(refs) || refs.length === 0) return null
+      const shown = refs.slice(0, 3)
+      const rest = refs.slice(3)
+      return h(Fragment, null,
+        shown.map((ref, index) => h('span', {
+          key: `${ref.type}:${ref.name}:${index}`,
+          className: `gg-ref${ref.current === true ? ' is-current' : ''}${ref.type === 'tag' ? ' is-tag' : ''}${ref.type === 'remote' ? ' is-remote' : ''}`,
+          style: { '--ref-color': color },
+          title: `${ref.type === 'tag' ? 'tag' : ref.type === 'remote' ? 'remote' : 'branch'} ${ref.name}`,
+        },
+        h('span', { className: 'gg-ref-dot' }),
+        h('span', { className: 'gg-ref-name' }, ref.name))),
+        rest.length > 0
+          ? h('span', { className: 'gg-ref', title: rest.map(ref => ref.name).join('\n') }, `+${rest.length}`)
+          : null,
+      )
+    }
+
+    /** One commit row. */
+    function CommitRow({ row, index, laneWidth, graphWidth, selected, scope, onOpen, onFocus, tabIndex, t }) {
+      const commit = row.commit
+      const color = LANE_COLORS[row.lane % LANE_COLORS.length]
+      const refsLabel = Array.isArray(commit.refs) && commit.refs.length > 0
+        ? ` [${commit.refs.map(ref => ref.name).join(', ')}]`
+        : ''
+      const label = `${commit.subject || shortHash(commit.hash)}, ${commit.author || 'unknown'}, ${relativeTime(commit.date, t)}, ${shortHash(commit.hash)}${refsLabel}`
+      return h('button', {
+        type: 'button',
+        className: 'gg-row',
+        'data-index': index,
+        'data-hash': commit.hash,
+        'data-scope': scope,
+        'data-head': commit.isHead === true ? 'true' : 'false',
+        'data-selected': selected ? 'true' : 'false',
+        tabIndex,
+        'aria-label': label,
+        'aria-current': commit.isHead === true ? 'true' : undefined,
+        onClick: () => onOpen(commit),
+        onFocus: () => onFocus(index),
+        title: commit.subject || shortHash(commit.hash),
+      },
+      h('span', { className: 'gg-graph-cell' },
+        h(GraphCell, { row, laneWidth, width: graphWidth })),
+      h('span', { className: 'gg-main' },
+        h('span', { className: 'gg-line' },
+          h(RefChips, { refs: commit.refs, color, t }),
+          h('span', { className: 'gg-subject' }, commit.subject || shortHash(commit.hash))),
+        h('span', { className: 'gg-meta', title: formatDate(commit.date) },
+          `${commit.author || 'unknown'} · ${relativeTime(commit.date, t)} · ${shortHash(commit.hash)}`)))
+    }
+
+    /** The dashed uncommitted-changes card above the graph. */
+    function WipCard({ data, open, onToggle, onDiff, t }) {
+      const counts = data.status.counts
+      const branch = data.status.branch
+      const clean = counts.total === 0
+      const sections = [
+        { key: 'conflicted', label: t('wip.conflicted'), files: data.status.entries.filter(entry => entry.kind === 'conflicted') },
+        { key: 'staged', label: t('wip.staged'), files: data.status.entries.filter(entry => entry.kind === 'tracked' && entry.x !== '.' && entry.x !== '?') },
+        { key: 'unstaged', label: t('wip.unstaged'), files: data.status.entries.filter(entry => entry.kind === 'tracked' && entry.y !== '.') },
+        { key: 'untracked', label: t('wip.untracked'), files: data.status.entries.filter(entry => entry.kind === 'untracked') },
+      ]
+      const visibleSections = sections.filter(section => section.files.length > 0)
+      const summary = clean
+        ? t('wip.clean')
+        : counts.total === 1 ? t('wip.oneFile') : t('wip.files', { n: counts.total })
+      return h('section', { className: 'gg-wip', 'data-clean': clean ? 'true' : 'false' },
+        h('button', {
+          type: 'button',
+          className: 'gg-wip-head',
+          onClick: onToggle,
+          'aria-expanded': open && !clean,
+          disabled: clean,
+        },
+        h('span', { className: 'gg-wip-dot' }),
+        h('span', { className: 'gg-wip-titles' },
+          h('span', { className: 'gg-wip-title' }, t('wip.title')),
+          h('span', { className: 'gg-wip-sub' }, summary),
+          branch.ahead > 0 || branch.behind > 0
+            ? h('span', { className: 'gg-ahead' },
+              branch.ahead > 0 ? h('span', null, `↑ ${t('ahead', { n: branch.ahead })}`) : null,
+              branch.behind > 0 ? h('span', null, `↓ ${t('behind', { n: branch.behind })}`) : null)
+            : null),
+        clean ? null : h(ChevronIcon, { open })),
+        open && !clean
+          ? h('div', { className: 'gg-wip-body' },
+            visibleSections.map(section => h('div', { className: 'gg-section', key: section.key },
+              h('div', { className: 'gg-section-title' },
+                h('span', null, section.label),
+                h('span', { className: 'gg-section-count' }, String(section.files.length))),
+              section.files.map((entry, index) => {
+                const letter = section.key === 'untracked' ? '?' : section.key === 'conflicted' ? 'U' : section.key === 'staged' ? entry.x : entry.y
+                const kind = section.key === 'untracked' ? 'untracked' : section.key === 'conflicted' ? 'unmerged' : (section.key === 'staged' ? entry.indexKind : entry.worktreeKind)
+                const stats = section.key === 'staged' ? entry.stats && entry.stats.staged : entry.stats && entry.stats.worktree
+                return h('button', {
+                  key: `${section.key}:${entry.path}:${index}`,
+                  type: 'button',
+                  className: 'gg-file',
+                  title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
+                  onClick: () => onDiff(entry, section.key),
+                },
+                h('span', { className: `gg-badge is-${kind}`, 'aria-label': t(`status.${kind}`) }, letter),
+                h('span', { className: 'gg-file-path' }, entry.path),
+                stats !== null && stats !== undefined
+                  ? h('span', { className: 'gg-file-stats' },
+                    stats.additions !== null ? h('span', { className: 'gg-add' }, `+${stats.additions}`) : null,
+                    stats.deletions !== null ? h('span', { className: 'gg-del' }, `−${stats.deletions}`) : null)
+                  : null)
+              }))) )
+          : null,
+      )
+    }
+
+    /** A centered loading state. */
+    function LoadingView({ label }) {
+      return h('div', { className: 'gg-center', role: 'status' },
+        h('span', { className: 'gg-spinner' }),
+        h('span', null, label))
+    }
+
+    /** A centered failure state with retry. */
+    function ErrorView({ error, t, onRetry, title }) {
+      const code = error && error.code
+      const resolvedTitle = title !== undefined
+        ? title
+        : code === 'not-a-repo' ? t('notRepo') : code === 'git-not-found' ? t('gitMissing') : t('error.title')
+      const hint = code === 'not-a-repo' ? t('notRepoHint') : code === 'git-not-found' ? t('gitMissingHint') : null
+      return h('div', { className: 'gg-center', role: 'alert' },
+        h('span', { className: 'gg-error-title' }, resolvedTitle),
+        hint !== null ? h('span', { className: 'gg-error-message' }, hint) : null,
+        error && error.message ? h('span', { className: 'gg-error-message' }, error.message) : null,
+        onRetry !== undefined
+          ? h('button', { type: 'button', className: 'gg-button', onClick: onRetry }, t('error.retry'))
+          : null)
+    }
+
+    /** A centered empty state. */
+    function EmptyView({ label }) {
+      return h('div', { className: 'gg-center' }, h('span', { className: 'gg-empty' }, label))
+    }
+
+    /** A copyable short hash. */
+    function CopyHash({ hash, t }) {
+      const [copied, setCopied] = useState(false)
+      useEffect(() => {
+        if (!copied) return undefined
+        const timer = setTimeout(() => setCopied(false), 1500)
+        return () => clearTimeout(timer)
+      }, [copied])
+      return h('button', {
+        type: 'button',
+        className: 'gg-copy',
+        title: t('copyHash'),
+        onClick: () => {
+          const clipboard = navigator.clipboard
+          if (clipboard === undefined || typeof clipboard.writeText !== 'function') return
+          clipboard.writeText(hash).then(() => setCopied(true), () => undefined)
+        },
+      },
+      h(CopyIcon),
+      h('span', { className: 'gg-hash' }, hash),
+      copied ? h('span', { className: 'gg-copied' }, t('copied')) : null)
+    }
+
+    /** Full commit details. */
+    function CommitDetail({ commit, t }) {
+      if (commit === null || commit === undefined) return null
+      return h('div', { className: 'gg-panel-body' },
+        h('div', { className: 'gg-commit-subject' }, commit.subject),
+        h('div', { className: 'gg-kv' },
+          h('div', { className: 'gg-kv-label' }, t('author')),
+          h('div', null, `${commit.author} <${commit.email}>`)),
+        h('div', { className: 'gg-kv' },
+          h('div', { className: 'gg-kv-label' }, t('committed')),
+          h('div', { title: formatDate(commit.authorDate) }, formatDate(commit.authorDate))),
+        h('div', { className: 'gg-kv' },
+          h('div', { className: 'gg-kv-label' }, t('committer')),
+          h('div', null, `${commit.committer} <${commit.committerEmail}>`)),
+        h('div', { className: 'gg-kv' },
+          h('div', { className: 'gg-kv-label' }, t('parents')),
+          h('div', { className: 'gg-parents' },
+            commit.parents.length === 0
+              ? h('span', { className: 'gg-muted' }, '—')
+              : commit.parents.map(parent => h('span', { key: parent, className: 'gg-parent', title: parent }, shortHash(parent))))),
+        h('div', { className: 'gg-kv' }, h(CopyHash, { hash: commit.hash, t })),
+        h('div', { className: 'gg-kv-label' }, t('message')),
+        h('pre', { className: 'gg-message' }, commit.body || commit.subject))
+    }
+
+    /** A unified diff, coloured by line kind. */
+    function DiffView({ payload, t }) {
+      if (payload.binary === true) {
+        return h('div', { className: 'gg-center' }, h('span', { className: 'gg-empty' }, t('diff.binary')))
+      }
+      if (!payload.diff) {
+        return h('div', { className: 'gg-center' }, h('span', { className: 'gg-empty' }, t('diff.empty')))
+      }
+      const lines = payload.diff.split(/\r?\n/)
+      const shown = lines.slice(0, 2500)
+      return h('div', { className: 'gg-diff-wrap', tabIndex: 0, role: 'region', 'aria-label': t('diff.label') },
+        h('pre', { className: 'gg-diff' },
+          shown.map((line, index) => {
+            let className = 'gg-diff-line'
+            if (line.startsWith('+++') || line.startsWith('---')) className += ' is-file'
+            else if (line.startsWith('@@')) className += ' is-hunk'
+            else if (line.startsWith('+')) className += ' is-add'
+            else if (line.startsWith('-')) className += ' is-del'
+            return h('span', { key: index, className }, `${line}\n`)
+          })),
+        payload.truncated === true ? h('div', { className: 'gg-diff-note' }, t('diff.truncated')) : null,
+        lines.length > shown.length
+          ? h('div', { className: 'gg-diff-note' }, `… ${lines.length - shown.length}`)
+          : null)
+    }
+
+    /** The detail panel shown instead of the graph. */
+    function PanelView({ panel, panelData, panelError, loading, onBack, onRefresh, t }) {
+      const title = panel.kind === 'commit'
+        ? shortHash(panel.hash)
+        : panel.file.path
+      // The first render after opening a panel runs before its fetch effect sets
+      // `loading`; a missing or stale payload is a loading state, never a render target.
+      const ready = panelData !== null && panelData !== undefined && (panel.kind === 'commit'
+        ? panelData.commit !== undefined && panelData.commit.hash === panel.hash
+        : panelData.path === panel.file.path)
+      const pending = loading || (!ready && panelError === null)
+      const sectionLabel = panel.kind === 'diff'
+        ? panel.section === 'untracked' ? t('diff.untracked')
+          : panel.section === 'staged' ? t('wip.staged')
+            : panel.section === 'conflicted' ? t('wip.conflicted') : t('wip.unstaged')
+        : null
+      return h('div', { className: 'gg-root' },
+        h('div', { className: 'gg-panel-head' },
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: onBack,
+            title: t('back'),
+            'aria-label': t('back'),
+            autoFocus: true,
+          }, h(BackIcon)),
+          h('span', { className: 'gg-panel-title', title }, title),
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: onRefresh,
+            title: t('refresh'),
+            'aria-label': t('refresh'),
+            disabled: loading,
+          }, loading ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))),
+        pending
+          ? h(LoadingView, { label: panel.kind === 'commit' ? t('detail.loading') : t('diff.loading') })
+          : panelError !== null
+            ? h(ErrorView, {
+              error: panelError,
+              t,
+              title: panel.kind === 'commit' ? t('error.commit') : t('error.diff'),
+              onRetry: onRefresh,
+            })
+            : panel.kind === 'commit'
+              ? h(CommitDetail, { commit: panelData.commit, t })
+              : h(Fragment, null,
+                h('div', { className: 'gg-diff-banner' }, sectionLabel),
+                h(DiffView, { payload: panelData, t })))
+    }
+
+    /**
+     * The tab body: toolbar, uncommitted-changes card, and commit graph.
+     * @param props - composed slot props.
+     */
+    function GitGraphTab(props) {
+      const { useTabInfo, useSessions, sessionId, t } = props
+      const info = useTabInfo()
+      const tab = info.tab
+      const cwd = useSessions(sessions => (sessions.byId[sessionId] === undefined ? undefined : sessions.byId[sessionId].cwd))
+
+      const [limit, setLimit] = useState(INITIAL_LIMIT)
+      const [branch, setBranch] = useState('')
+      const [data, setData] = useState(null)
+      const [error, setError] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [fetching, setFetching] = useState(false)
+      const [spin, setSpin] = useState(false)
+      const [tick, setTick] = useState(0)
+      const [wipOpen, setWipOpen] = useState(true)
+      const [panel, setPanel] = useState(null)
+      const [panelData, setPanelData] = useState(null)
+      const [panelError, setPanelError] = useState(null)
+      const [panelLoading, setPanelLoading] = useState(false)
+      const [panelTick, setPanelTick] = useState(0)
+      const [focusIndex, setFocusIndex] = useState(0)
+      const abortRef = useRef(null)
+      const rootRef = useRef(null)
+      const scrollRef = useRef(null)
+      const scrollTopRef = useRef(0)
+      const lastHashRef = useRef(null)
+
+      useEffect(() => {
+        setData(null)
+        setError(null)
+        setLoading(true)
+        setBranch('')
+        setLimit(INITIAL_LIMIT)
+        setPanel(null)
+        setFocusIndex(0)
+        scrollTopRef.current = 0
+        lastHashRef.current = null
+      }, [cwd])
+
+      const refresh = useCallback(() => {
+        setSpin(true)
+        setTick(value => value + 1)
+      }, [])
+      const poll = useCallback(() => { setTick(value => value + 1) }, [])
+
+      useEffect(() => {
+        if (!cwd) {
+          setLoading(false)
+          return undefined
+        }
+        if (abortRef.current !== null) abortRef.current.abort()
+        const controller = new AbortController()
+        abortRef.current = controller
+        let alive = true
+        setFetching(true)
+        fetchJson('data', {
+          cwd,
+          limit,
+          branch: branch === '' ? undefined : branch,
+          fresh: '1',
+        }, controller.signal).then(payload => {
+          if (!alive) return
+          if (payload !== null && payload !== undefined && payload.ok === true) {
+            setData(payload)
+            setError(null)
+          } else {
+            setError(payload || { ok: false, message: 'Empty response' })
+          }
+        }).catch(failure => {
+          if (!alive) return
+          if (failure !== null && failure !== undefined && failure.name === 'AbortError') return
+          setError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
+        }).finally(() => {
+          if (!alive) return
+          setFetching(false)
+          setSpin(false)
+          setLoading(false)
+        })
+        return () => {
+          alive = false
+          controller.abort()
+        }
+      }, [cwd, limit, branch, tick])
+
+      useEffect(() => {
+        if (!cwd || tab.visible !== true) return undefined
+        const timer = setInterval(() => {
+          if (document.visibilityState !== 'visible') return
+          poll()
+        }, REFRESH_MS)
+        return () => clearInterval(timer)
+      }, [cwd, tab.visible, poll])
+
+      useEffect(() => {
+        if (typeof tab.actions?.bindCommands !== 'function') return undefined
+        return tab.actions.bindCommands({ refresh })
+      }, [tab.actions, refresh])
+
+      useEffect(() => {
+        if (panel === null) return undefined
+        const onKeyDown = event => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          event.stopPropagation()
+          setPanel(null)
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [panel])
+
+      useEffect(() => {
+        if (panel === null || !cwd) {
+          setPanelData(null)
+          setPanelError(null)
+          setPanelLoading(false)
+          return undefined
+        }
+        const controller = new AbortController()
+        let alive = true
+        setPanelLoading(true)
+        setPanelData(null)
+        setPanelError(null)
+        const endpoint = panel.kind === 'commit' ? 'commit' : 'diff'
+        const params = panel.kind === 'commit'
+          ? { cwd, hash: panel.hash }
+          : {
+            cwd,
+            path: panel.file.path,
+            staged: panel.section === 'staged' ? '1' : '0',
+            untracked: panel.section === 'untracked' ? '1' : '0',
+          }
+        fetchJson(endpoint, params, controller.signal).then(payload => {
+          if (!alive) return
+          if (payload !== null && payload !== undefined && payload.ok === true) setPanelData(payload)
+          else setPanelError(payload || { ok: false, message: 'Empty response' })
+        }).catch(failure => {
+          if (!alive) return
+          if (failure !== null && failure !== undefined && failure.name === 'AbortError') return
+          setPanelError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
+        }).finally(() => {
+          if (alive) setPanelLoading(false)
+        })
+        return () => {
+          alive = false
+          controller.abort()
+        }
+      }, [panel, cwd, panelTick])
+
+      useEffect(() => {
+        if (panel !== null) return
+        if (scrollRef.current !== null) scrollRef.current.scrollTop = scrollTopRef.current
+        const hash = lastHashRef.current
+        if (hash === null || rootRef.current === null) return
+        const row = rootRef.current.querySelector(`[data-hash="${hash}"]`)
+        if (row !== null && row !== undefined && typeof row.focus === 'function') row.focus({ preventScroll: true })
+      }, [panel])
+
+      useEffect(() => {
+        if (data === null || branch === '') return
+        const names = [...data.refs.heads, ...data.refs.remotes].map(ref => ref.name)
+        if (!names.includes(branch)) setBranch('')
+      }, [data, branch])
+
+      const layout = useMemo(() => computeLayout(data === null ? [] : data.commits), [data])
+      const scopes = useMemo(() => data === null
+        ? new Map()
+        : computeScopes(data.commits, data.refs, data.head.hash), [data])
+      const laneWidth = Math.max(6, Math.min(LANE_W, Math.floor(160 / Math.max(1, layout.maxLanes))))
+      const graphWidth = Math.min(190, GRAPH_PAD * 2 + Math.max(0, layout.maxLanes - 1) * laneWidth + 6)
+
+      useEffect(() => {
+        setFocusIndex(index => Math.min(index, Math.max(0, layout.rows.length - 1)))
+      }, [layout.rows.length])
+
+      const onRowsKeyDown = useCallback(event => {
+        if (rootRef.current === null) return
+        const rows = Array.from(rootRef.current.querySelectorAll('.gg-row'))
+        const current = rows.indexOf(event.target)
+        if (current === -1) return
+        let next
+        if (event.key === 'ArrowDown') next = Math.min(rows.length - 1, current + 1)
+        else if (event.key === 'ArrowUp') next = Math.max(0, current - 1)
+        else if (event.key === 'Home') next = 0
+        else if (event.key === 'End') next = rows.length - 1
+        else return
+        event.preventDefault()
+        rows[next].focus()
+      }, [])
+
+      if (!cwd) {
+        return h('div', { className: 'gg-root' },
+          h('div', { className: 'gg-center' },
+            h('span', { className: 'gg-error-title' }, t('noWorkspace')),
+            h('span', { className: 'gg-error-message' }, t('noWorkspaceHint'))))
+      }
+
+      const head = data === null ? null : data.head
+      const heads = data === null ? [] : data.refs.heads
+      const remotes = data === null ? [] : data.refs.remotes
+      const atLimit = limit >= MAX_LIMIT
+
+      // Kept mounted while a panel is open so back restores the list's scroll,
+      // not only its data.
+      const graphView = h('div', {
+        className: 'gg-root',
+        ref: rootRef,
+        style: panel !== null ? { display: 'none' } : undefined,
+      },
+      h('div', { className: 'gg-toolbar' },
+        h('span', { className: 'gg-repo', title: data === null ? '' : data.repo.root },
+          h(BranchIcon, { size: 14 }),
+          h('span', { className: 'gg-repo-name' }, data !== null ? data.repo.name : loading ? t('loading') : t('repo.label'))),
+        head !== null && head.branch !== null
+          ? h('span', { className: 'gg-branch', title: head.branch }, head.branch)
+          : head !== null && head.detached
+            ? h('span', { className: 'gg-branch' }, t('detached'))
+            : null,
+        h('span', { className: 'gg-toolbar-spacer' }),
+        data !== null
+          ? h('select', {
+            className: 'gg-select',
+            value: branch,
+            title: t('filter.label'),
+            'aria-label': t('filter.label'),
+            onChange: event => setBranch(event.target.value),
+          },
+          h('option', { value: '' }, t('filter.all')),
+          heads.length > 0
+            ? h('optgroup', { label: t('filter.heads') },
+              heads.map(ref => h('option', { key: `head:${ref.name}`, value: ref.name }, ref.name)))
+            : null,
+          remotes.length > 0
+            ? h('optgroup', { label: t('filter.remotes') },
+              remotes.map(ref => h('option', { key: `remote:${ref.name}`, value: ref.name }, ref.name)))
+            : null)
+          : null,
+        h('button', {
+          type: 'button',
+          className: 'gg-icon-button',
+          onClick: refresh,
+          title: t('refresh'),
+          'aria-label': t('refresh'),
+          disabled: fetching,
+        }, spin ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))),
+      h('div', { className: 'gg-scroll', ref: scrollRef },
+        loading && data === null
+          ? h(LoadingView, { label: t('loading') })
+          : data === null && error !== null
+            ? h(ErrorView, { error, t, onRetry: refresh })
+            : data === null
+              ? h(EmptyView, { label: t('empty') })
+              : h(Fragment, null,
+                error !== null
+                  ? h('div', { className: 'gg-inline-error', role: 'status' },
+                    h('span', null, t('refresh.failed')),
+                    h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
+                  : null,
+                h(WipCard, {
+                  data,
+                  open: wipOpen,
+                  onToggle: () => setWipOpen(value => !value),
+                  onDiff: (file, section) => {
+                    scrollTopRef.current = scrollRef.current === null ? 0 : scrollRef.current.scrollTop
+                    lastHashRef.current = null
+                    setPanel({ kind: 'diff', file, section })
+                  },
+                  t,
+                }),
+                data.commits.length === 0
+                  ? h(EmptyView, { label: branch === '' ? t('empty') : t('empty.filtered') })
+                  : h('div', { className: 'gg-rows', onKeyDown: onRowsKeyDown },
+                    layout.rows.map((row, index) => h(CommitRow, {
+                      key: row.commit.hash,
+                      row,
+                      index,
+                      laneWidth,
+                      graphWidth,
+                      selected: false,
+                      scope: scopes.get(row.commit.hash) || 'local',
+                      tabIndex: index === focusIndex ? 0 : -1,
+                      onFocus: setFocusIndex,
+                      onOpen: commit => {
+                        scrollTopRef.current = scrollRef.current === null ? 0 : scrollRef.current.scrollTop
+                        lastHashRef.current = commit.hash
+                        setPanel({ kind: 'commit', hash: commit.hash })
+                      },
+                      t,
+                    }))),
+                h('div', { className: 'gg-count' },
+                  data.truncated ? t('truncated', { n: data.limit }) : t('commits.count', { n: data.commits.length })),
+                data.truncated
+                  ? h('div', { className: 'gg-footer' },
+                    h('button', {
+                      type: 'button',
+                      className: 'gg-button',
+                      disabled: fetching || atLimit,
+                      onClick: () => setLimit(value => Math.min(MAX_LIMIT, value + LIMIT_STEP)),
+                    }, atLimit ? t('limit.reached') : fetching ? t('loading') : t('more')))
+                  : null)))
+
+      if (panel !== null) {
+        return h(Fragment, null,
+          graphView,
+          h(PanelView, {
+            panel,
+            panelData,
+            panelError,
+            loading: panelLoading,
+            onBack: () => setPanel(null),
+            onRefresh: () => setPanelTick(value => value + 1),
+            t,
+          }))
+      }
+      return graphView
+    }
+
+    /** The tab chip: branch glyph plus the captured title. */
+    function GitGraphTitle({ useTabInfo }) {
+      const info = useTabInfo()
+      return h(Fragment, null,
+        h('span', { className: 'gg-title-icon' }, h(BranchIcon, { size: 16 })),
+        info.tab.title)
+    }
+
+    /** All plugin CSS, scoped under `gg-` and styled with host theme tokens. */
+    const GIT_GRAPH_CSS = `
+.gg-root { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-size:12px; line-height:1.4; }
+.gg-toolbar { flex:0 0 auto; display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--dsw-alias-border-l2); flex-wrap:wrap; }
+.gg-repo { display:inline-flex; align-items:center; gap:5px; min-width:0; font-weight:600; }
+.gg-repo-name { max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-branch { display:inline-flex; align-items:center; max-width:160px; padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-toolbar-spacer { flex:1 1 auto; }
+.gg-select { max-width:150px; height:24px; border-radius:6px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:11px; padding:0 4px; }
+.gg-icon-button { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
+.gg-icon-button:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+.gg-icon-button:disabled { opacity:.6; cursor:default; }
+.gg-scroll { flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.gg-wip { border-bottom:1px solid var(--dsw-alias-border-l2); }
+.gg-wip-head { display:flex; align-items:center; gap:8px; width:100%; padding:8px 10px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.gg-wip-head:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-wip-head:disabled { cursor:default; }
+.gg-wip-dot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; border:1.5px dashed var(--dsw-alias-label-tertiary); }
+.gg-wip[data-clean="true"] .gg-wip-dot { border-color:var(--dsw-alias-state-success-primary); }
+.gg-wip-titles { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.gg-wip-title { font-weight:600; }
+.gg-wip-sub { color:var(--dsw-alias-label-tertiary); font-size:11px; }
+.gg-ahead { display:inline-flex; gap:8px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-wip-body { padding:0 8px 8px; }
+.gg-section-title { display:flex; align-items:center; gap:6px; padding:6px 2px 3px; color:var(--dsw-alias-label-tertiary); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+.gg-section-count { margin-left:auto; font-weight:400; }
+.gg-file { display:flex; align-items:center; gap:6px; width:100%; min-width:0; padding:3px 6px; border:0; border-radius:6px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.gg-file:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-badge { flex:0 0 auto; width:16px; text-align:center; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10px; font-weight:700; border-radius:4px; padding:1px 0; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); }
+.gg-badge.is-modified,.gg-badge.is-typechange { color:var(--dsw-alias-state-warn-primary); }
+.gg-badge.is-added,.gg-badge.is-untracked { color:var(--dsw-alias-state-success-primary); }
+.gg-badge.is-deleted,.gg-badge.is-unmerged { color:var(--dsw-alias-state-error-primary); }
+.gg-badge.is-renamed,.gg-badge.is-copied { color:var(--dsw-alias-brand-primary); }
+.gg-file-path { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-file-stats { flex:0 0 auto; display:inline-flex; gap:5px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10px; }
+.gg-add { color:var(--dsw-alias-state-success-primary); }
+.gg-del { color:var(--dsw-alias-state-error-primary); }
+.gg-rows { padding:4px 0; }
+.gg-row { display:flex; align-items:center; width:100%; height:40px; min-height:40px; padding:0 8px 0 0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.gg-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-row[data-selected="true"] { background:var(--dsw-alias-bg-layer-2); }
+.gg-row[data-scope="remote"] { opacity:.55; }
+.gg-row[data-scope="remote"]:hover, .gg-row[data-scope="remote"]:focus-visible { opacity:1; }
+.gg-row[data-head="true"] { opacity:1; background:var(--dsw-alias-bg-layer-2); }
+.gg-row[data-head="true"] .gg-subject { font-weight:600; }
+.gg-row[data-head="true"] .gg-meta { color:var(--dsw-alias-label-secondary); }
+.gg-graph-cell { flex:0 0 auto; display:flex; align-items:center; height:40px; }
+.gg-main { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; justify-content:center; gap:1px; padding:3px 0; }
+.gg-line { display:flex; align-items:center; gap:5px; min-width:0; }
+.gg-subject { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-meta { color:var(--dsw-alias-label-tertiary); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-ref { flex:0 0 auto; display:inline-flex; align-items:center; gap:3px; max-width:120px; padding:0 5px; border:1px solid var(--ref-color,var(--dsw-alias-border-l2)); border-radius:4px; background:transparent; color:var(--dsw-alias-label-primary); font-size:10px; line-height:16px; overflow:hidden; }
+.gg-ref-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-ref-dot { flex:0 0 auto; width:5px; height:5px; border-radius:50%; background:var(--ref-color,var(--dsw-alias-label-tertiary)); }
+.gg-ref.is-current { background:var(--dsw-alias-bg-layer-2); font-weight:600; }
+.gg-ref.is-tag { border-style:dashed; }
+.gg-ref.is-remote { opacity:.55; }
+.gg-ref.is-remote:hover { opacity:1; }
+.gg-row[data-scope="remote"] .gg-ref.is-remote { opacity:.9; }
+.gg-inline-error { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--dsw-alias-border-l2); color:var(--dsw-alias-state-warn-primary); font-size:11px; }
+.gg-inline-error > span { flex:1 1 auto; min-width:0; }
+.gg-inline-error .gg-button { flex:0 0 auto; color:var(--dsw-alias-label-primary); }
+.gg-count { padding:6px 10px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-footer { padding:0 10px 16px; text-align:center; }
+.gg-button { padding:3px 10px; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; background:var(--dsw-alias-button-elevated-fill,transparent); color:var(--dsw-alias-label-primary); font:inherit; font-size:11px; cursor:pointer; }
+.gg-button:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-center { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; padding:24px 16px; text-align:center; color:var(--dsw-alias-label-secondary); }
+.gg-error-title { color:var(--dsw-alias-label-primary); font-weight:600; }
+.gg-error-message { color:var(--dsw-alias-label-tertiary); font-size:11px; word-break:break-word; }
+.gg-empty { color:var(--dsw-alias-label-tertiary); }
+.gg-spinner { width:16px; height:16px; border:2px solid var(--dsw-alias-border-l2); border-top-color:var(--dsw-alias-brand-primary); border-radius:50%; animation:gg-spin .8s linear infinite; }
+.gg-spinner-small { width:12px; height:12px; border-width:1.5px; }
+@keyframes gg-spin { to { transform:rotate(360deg); } }
+.gg-panel-head { flex:0 0 auto; display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--dsw-alias-border-l2); }
+.gg-panel-title { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.gg-panel-body { flex:1 1 auto; min-height:0; overflow:auto; padding:10px; }
+.gg-commit-subject { font-size:13px; font-weight:600; margin-bottom:10px; word-break:break-word; }
+.gg-kv { margin-bottom:8px; }
+.gg-kv-label { color:var(--dsw-alias-label-tertiary); font-size:10px; text-transform:uppercase; letter-spacing:.04em; margin-bottom:2px; }
+.gg-parents { display:flex; flex-wrap:wrap; gap:4px; }
+.gg-parent { padding:0 5px; border-radius:4px; background:var(--dsw-alias-bg-layer-2); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10px; }
+.gg-muted { color:var(--dsw-alias-label-tertiary); }
+.gg-copy { display:inline-flex; align-items:center; gap:5px; max-width:100%; padding:2px 6px; border:1px solid var(--dsw-alias-border-l2); border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; cursor:pointer; }
+.gg-copy:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-hash { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10px; word-break:break-all; }
+.gg-copied { color:var(--dsw-alias-state-success-primary); font-size:10px; }
+.gg-message { margin:0; white-space:pre-wrap; word-break:break-word; font:inherit; font-size:12px; }
+.gg-diff-wrap { flex:1 1 auto; min-height:0; overflow:auto; padding:8px 0 16px; }
+.gg-diff-wrap:focus-visible { outline:1px solid var(--dsw-alias-border-selected); outline-offset:-1px; }
+.gg-diff { margin:0; padding:0 10px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; tab-size:4; }
+.gg-diff-line { display:block; min-height:1.5em; }
+.gg-diff-line.is-add { color:var(--dsw-alias-state-success-primary); background:var(--dsw-alias-file-diff-added-bg); }
+.gg-diff-line.is-del { color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-file-diff-deleted-bg); }
+.gg-diff-line.is-hunk { color:var(--dsw-alias-brand-primary); }
+.gg-diff-line.is-file { color:var(--dsw-alias-label-tertiary); }
+.gg-diff-note { padding:6px 10px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-diff-banner { padding:6px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-tertiary); font-size:11px; }
+.gg-title-icon { display:inline-flex; align-items:center; margin-right:5px; vertical-align:-2px; }
+`
+
+    return {
+      inject: ['slots', 'locale', 'sidebarRightTabs', 'sidebarRight'],
+      apply(ctx) {
+        const t = ctx.locale.bind(NS)
+
+        ctx.effect(() => {
+          if (typeof document === 'undefined' || document.head === null) return undefined
+          const style = document.createElement('style')
+          style.setAttribute('data-git-graph', '')
+          style.textContent = GIT_GRAPH_CSS
+          document.head.appendChild(style)
+          return () => style.remove()
+        }, 'git-graph: stylesheet')
+
+        ctx.effect(() => ctx.locale.register(NS, { en: EN, ru: RU, zh: ZH }), 'git-graph: dictionaries')
+
+        ctx.effect(() => ctx.sidebarRightTabs.register({
+          id: ID,
+          kind: KIND,
+          priority: 'extension',
+          title: () => t('type.label'),
+          guide: [{
+            id: 'graph',
+            order: 30,
+            commandId: 'git.graph',
+            title: () => t('guide.title'),
+            description: () => t('guide.description'),
+            icon: GuideArtworkGitGraph,
+          }],
+        }), 'git-graph: tab type')
+
+        ctx.inject(['shortcuts'], shortcutsCtx => {
+          shortcutsCtx.effect(() => shortcutsCtx.shortcuts.register({
+            id: 'git.graph',
+            label: () => t('shortcut.label'),
+            aliases: ['git graph', 'commits', 'branches'],
+            defaults: {
+              'desktop:windows': { code: 'KeyG', modifiers: ['primary', 'shift'] },
+              'desktop:macos': { code: 'KeyG', modifiers: ['primary', 'shift'] },
+              'desktop:linux': { code: 'KeyG', modifiers: ['primary', 'shift'] },
+              'web:windows': { code: 'KeyG', modifiers: ['primary', 'shift'] },
+              'web:macos': { code: 'KeyG', modifiers: ['primary', 'shift'] },
+            },
+            regions: ['page', 'editable', 'terminal'],
+            modals: [],
+            resolve: ({ target: element }) => {
+              const target = ctx.sidebarRight.commandTarget(element)
+              if (target === undefined) return { status: 'blocked', reason: t('shortcut.noSession') }
+              return {
+                status: 'handled',
+                run: () => { ctx.sidebarRight.openTabFromTarget(KIND, target) },
+              }
+            },
+          }), 'git-graph: shortcut')
+        })
+
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: ID,
+          locale: NS,
+        }, GitGraphTab)), 'git-graph: tab body')
+
+        ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab.title',
+          key: ID,
+          locale: NS,
+        }, GitGraphTitle)), 'git-graph: tab title')
+      },
+    }
+  },
+})

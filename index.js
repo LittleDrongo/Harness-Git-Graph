@@ -1,0 +1,774 @@
+/**
+ * Git graph — Host half.
+ *
+ * Serves read-only repository data (branches, the commit log with parents, and
+ * the working tree status) to the browser half over one same-origin route on
+ * `ctx.webServer`. Nothing is written to the repository: every command is a
+ * read (`rev-parse`, `for-each-ref`, `log`, `status`, `diff`, `show`) and runs
+ * with optional locks disabled.
+ *
+ * The command set and the "uncommitted changes" row follow the behaviour of
+ * mhutchie/vscode-git-graph (MIT); the implementation here is original.
+ */
+import { execFile } from 'node:child_process'
+import { promises as fsp } from 'node:fs'
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+
+/** Route prefix owned by this plugin. */
+const ROUTE = '/git-graph'
+/** One git command may run this long before the request fails. */
+const GIT_TIMEOUT_MS = 20_000
+/** Largest stdout/stderr buffer one git command may produce. */
+const MAX_BUFFER_BYTES = 64 * 1024 * 1024
+/** Commit fields, each terminated by a unit separator; records end with RS. */
+const LOG_FORMAT = '%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e'
+/** Commit detail fields are NUL-separated; the body is last. */
+const DETAIL_FORMAT = '%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ce%x00%ct%x00%s%x00%b'
+/** Ref fields are NUL-separated inside one newline-terminated line. */
+const REF_FORMAT = '%(refname)%00%(objectname)%00%(*objectname)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(HEAD)%00%(objecttype)%00%(symref)'
+/** Cached data is reused for this long unless the caller asks for a fresh read. */
+const CACHE_TTL_MS = 1_500
+/** At most this many repository responses stay cached. */
+const CACHE_LIMIT = 24
+
+/** Short-lived response cache keyed by the request parameters. */
+const cache = new Map()
+
+/**
+ * Child-process environment for git: no prompts, no pagers, no ambient
+ * repository pointers that would redirect the command to another repository.
+ * @returns {Record<string, string | undefined>}
+ */
+function gitEnvironment() {
+  const env = {
+    ...process.env,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_PAGER: 'cat',
+    PAGER: 'cat',
+  }
+  delete env.GIT_DIR
+  delete env.GIT_WORK_TREE
+  delete env.GIT_INDEX_FILE
+  return env
+}
+
+/**
+ * Decode a captured stream.
+ * @param {Buffer | string | null | undefined} value - captured output.
+ * @returns {string}
+ */
+function text(value) {
+  if (typeof value === 'string') return value
+  if (Buffer.isBuffer(value)) return value.toString('utf8')
+  return ''
+}
+
+/**
+ * Run one git command and resolve its outcome instead of rejecting.
+ * @param {string} cwd - working directory for git.
+ * @param {string[]} args - git arguments after the executable.
+ * @param {AbortSignal | undefined} signal - cancels the child process.
+ * @returns {Promise<{ code: number, stdout: string, stderr: string, aborted: boolean, missing: boolean }>}
+ */
+function runGit(cwd, args, signal) {
+  return new Promise(resolveRun => {
+    let settled = false
+    const finish = outcome => {
+      if (settled) return
+      settled = true
+      resolveRun(outcome)
+    }
+    try {
+      execFile('git', args, {
+        cwd,
+        env: gitEnvironment(),
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: MAX_BUFFER_BYTES,
+        windowsHide: true,
+        encoding: 'buffer',
+        signal,
+      }, (error, stdout, stderr) => {
+        const aborted = error !== null && (error.name === 'AbortError' || error.code === 'ABORT_ERR')
+        const missing = error !== null && error.code === 'ENOENT'
+        finish({
+          code: error === null ? 0 : typeof error.code === 'number' ? error.code : 1,
+          stdout: text(stdout),
+          stderr: missing ? 'git executable not found on PATH' : text(stderr),
+          aborted,
+          missing,
+        })
+      })
+    } catch (error) {
+      finish({
+        code: 1,
+        stdout: '',
+        stderr: error instanceof Error ? error.message : String(error),
+        aborted: false,
+        missing: false,
+      })
+    }
+  })
+}
+
+/**
+ * Add the config overrides every read shares.
+ * @param {string[]} args - subcommand and its arguments.
+ * @returns {string[]}
+ */
+function configured(args) {
+  return ['-c', 'core.quotepath=false', '-c', 'log.showSignature=false', '-c', 'color.ui=false', ...args]
+}
+
+/**
+ * Reduce git's stderr to the last meaningful line.
+ * @param {string} stderr - captured stderr.
+ * @returns {string}
+ */
+function cleanError(stderr) {
+  const lines = String(stderr).split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const line = lines.length > 0 ? lines[lines.length - 1] : ''
+  return line.replace(/^(fatal|error|warning):\s*/i, '')
+}
+
+/**
+ * Parse a status letter into a stable lowercase kind.
+ * @param {string} letter - one porcelain status character.
+ * @returns {string}
+ */
+function statusKind(letter) {
+  switch (letter) {
+    case 'M': return 'modified'
+    case 'A': return 'added'
+    case 'D': return 'deleted'
+    case 'R': return 'renamed'
+    case 'C': return 'copied'
+    case 'T': return 'typechange'
+    case 'U': return 'unmerged'
+    case '?': return 'untracked'
+    default: return 'changed'
+  }
+}
+
+/**
+ * Split one porcelain v2 record into its fixed fields and path.
+ * @param {string} record - record without its leading kind and space.
+ * @param {number} fieldCount - fixed fields before the path.
+ * @returns {{ xy: string, fields: string[], path: string } | undefined}
+ */
+function splitRecord(record, fieldCount) {
+  const xy = record.slice(0, 2)
+  const rest = record.slice(3)
+  const fields = rest.split(' ')
+  const path = fields.slice(fieldCount).join(' ')
+  return { xy, fields, path }
+}
+
+/**
+ * Parse `git status --porcelain=v2 --branch -z`.
+ * @param {string} output - NUL-terminated records.
+ * @returns {{ branch: { head: string | null, oid: string | null, upstream: string | null, ahead: number, behind: number, detached: boolean }, entries: object[], counts: object }}
+ */
+function parseStatus(output) {
+  const records = output.split('\u0000')
+  const entries = []
+  const branch = { head: null, oid: null, upstream: null, ahead: 0, behind: 0, detached: false }
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]
+    if (!record) continue
+    if (record.startsWith('# branch.oid ')) {
+      branch.oid = record.slice('# branch.oid '.length).trim() || null
+      continue
+    }
+    if (record.startsWith('# branch.head ')) {
+      const value = record.slice('# branch.head '.length).trim()
+      if (value === '(detached)' || value === '') {
+        branch.detached = true
+        branch.head = null
+      } else {
+        branch.head = value
+      }
+      continue
+    }
+    if (record.startsWith('# branch.upstream ')) {
+      branch.upstream = record.slice('# branch.upstream '.length).trim() || null
+      continue
+    }
+    if (record.startsWith('# branch.ab ')) {
+      const match = /\+(\d+)\s+-(\d+)/.exec(record)
+      if (match !== null) {
+        branch.ahead = Number(match[1])
+        branch.behind = Number(match[2])
+      }
+      continue
+    }
+    if (record.startsWith('# ')) continue
+
+    if (record.startsWith('1 ')) {
+      const parsed = splitRecord(record.slice(2), 6)
+      if (parsed === undefined || parsed.path === '') continue
+      const x = parsed.xy.slice(0, 1)
+      const y = parsed.xy.slice(1, 2)
+      entries.push({
+        path: parsed.path,
+        origPath: null,
+        x,
+        y,
+        kind: 'tracked',
+        indexKind: statusKind(x),
+        worktreeKind: statusKind(y),
+      })
+      continue
+    }
+    if (record.startsWith('2 ')) {
+      const parsed = splitRecord(record.slice(2), 7)
+      if (parsed === undefined || parsed.path === '') continue
+      const x = parsed.xy.slice(0, 1)
+      const y = parsed.xy.slice(1, 2)
+      const origPath = records[index + 1] || null
+      index += 1
+      entries.push({
+        path: parsed.path,
+        origPath,
+        x,
+        y,
+        kind: 'tracked',
+        indexKind: statusKind(x),
+        worktreeKind: statusKind(y),
+      })
+      continue
+    }
+    if (record.startsWith('u ')) {
+      const parsed = splitRecord(record.slice(2), 8)
+      if (parsed === undefined || parsed.path === '') continue
+      const x = parsed.xy.slice(0, 1)
+      const y = parsed.xy.slice(1, 2)
+      entries.push({
+        path: parsed.path,
+        origPath: null,
+        x,
+        y,
+        kind: 'conflicted',
+        indexKind: statusKind(x),
+        worktreeKind: statusKind(y),
+      })
+      continue
+    }
+    if (record.startsWith('? ')) {
+      entries.push({
+        path: record.slice(2),
+        origPath: null,
+        x: '?',
+        y: '?',
+        kind: 'untracked',
+        indexKind: 'untracked',
+        worktreeKind: 'untracked',
+      })
+    }
+  }
+  const counts = { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, total: entries.length }
+  for (const entry of entries) {
+    if (entry.kind === 'untracked') counts.untracked += 1
+    else if (entry.kind === 'conflicted') counts.conflicted += 1
+    else {
+      if (entry.x !== '.' && entry.x !== '?') counts.staged += 1
+      if (entry.y !== '.') counts.unstaged += 1
+    }
+  }
+  return { branch, entries, counts }
+}
+
+/**
+ * Parse `git diff --numstat -z` into path → counts.
+ * @param {string} output - NUL-terminated records.
+ * @returns {Map<string, { additions: number | null, deletions: number | null }>}
+ */
+function parseNumstat(output) {
+  const parts = output.split('\u0000')
+  const map = new Map()
+  for (let index = 0; index < parts.length; index += 1) {
+    const record = parts[index]
+    if (!record) continue
+    const firstTab = record.indexOf('\t')
+    if (firstTab === -1) continue
+    const secondTab = record.indexOf('\t', firstTab + 1)
+    if (secondTab === -1) continue
+    const additions = record.slice(0, firstTab)
+    const deletions = record.slice(firstTab + 1, secondTab)
+    let path = record.slice(secondTab + 1)
+    if (path === '') {
+      // Rename/copy form: the record ends after the second tab, then old and new paths follow.
+      index += 1
+      const oldPath = parts[index]
+      index += 1
+      path = parts[index] || oldPath || ''
+    }
+    if (path === '') continue
+    map.set(path, {
+      additions: additions === '-' ? null : Number(additions),
+      deletions: deletions === '-' ? null : Number(deletions),
+    })
+  }
+  return map
+}
+
+/**
+ * Parse branch, remote, and tag refs and index them by commit hash.
+ * @param {string} output - one newline-terminated record per ref.
+ * @returns {{ heads: object[], remotes: object[], tags: object[], byHash: Map<string, object[]> }}
+ */
+function parseRefs(output) {
+  const heads = []
+  const remotes = []
+  const tags = []
+  const byHash = new Map()
+  const push = ref => {
+    const list = byHash.get(ref.hash)
+    if (list === undefined) byHash.set(ref.hash, [ref])
+    else list.push(ref)
+  }
+  for (const line of output.split(/\r?\n/)) {
+    if (!line) continue
+    const fields = line.split('\u0000')
+    if (fields.length < 8) continue
+    const refname = fields[0]
+    const objectname = fields[1]
+    const peeled = fields[2]
+    const short = fields[3]
+    const upstream = fields[4]
+    const track = fields[5]
+    const headMark = fields[6]
+    const objecttype = fields[7]
+    const symref = fields[8] || ''
+    if (!refname || !objectname) continue
+    if (refname.startsWith('refs/heads/')) {
+      const aheadMatch = /ahead (\d+)/.exec(track)
+      const behindMatch = /behind (\d+)/.exec(track)
+      const ref = {
+        name: short || refname.slice('refs/heads/'.length),
+        type: 'head',
+        hash: objectname,
+        current: headMark === '*',
+        upstream: upstream || null,
+        ahead: aheadMatch === null ? 0 : Number(aheadMatch[1]),
+        behind: behindMatch === null ? 0 : Number(behindMatch[1]),
+      }
+      heads.push(ref)
+      push(ref)
+      continue
+    }
+    if (refname.startsWith('refs/remotes/')) {
+      // `origin/HEAD` is a symbolic alias, not another line in the graph.
+      if (symref !== '' || short.endsWith('/HEAD')) continue
+      const ref = { name: short || refname.slice('refs/remotes/'.length), type: 'remote', hash: objectname, current: false }
+      remotes.push(ref)
+      push(ref)
+      continue
+    }
+    if (refname.startsWith('refs/tags/')) {
+      const ref = {
+        name: short || refname.slice('refs/tags/'.length),
+        type: 'tag',
+        hash: peeled || objectname,
+        current: false,
+        annotated: objecttype === 'tag',
+      }
+      tags.push(ref)
+      push(ref)
+    }
+  }
+  heads.sort((a, b) => (a.current === b.current ? a.name.localeCompare(b.name) : a.current ? -1 : 1))
+  remotes.sort((a, b) => a.name.localeCompare(b.name))
+  tags.sort((a, b) => a.name.localeCompare(b.name))
+  for (const list of byHash.values()) {
+    list.sort((a, b) => {
+      const rank = ref => (ref.current ? 0 : ref.type === 'head' ? 1 : ref.type === 'tag' ? 2 : 3)
+      return rank(a) - rank(b) || a.name.localeCompare(b.name)
+    })
+  }
+  return { heads, remotes, tags, byHash }
+}
+
+/**
+ * Parse the commit log records emitted with {@link LOG_FORMAT}.
+ * @param {string} output - records separated by the record separator.
+ * @returns {object[]}
+ */
+function parseLog(output) {
+  const commits = []
+  for (const raw of output.split('\u001e')) {
+    const record = raw.replace(/^[\r\n]+/, '')
+    if (!record) continue
+    const fields = record.split('\u001f')
+    if (fields.length < 6) continue
+    const date = Number(fields[4])
+    commits.push({
+      hash: fields[0],
+      parents: fields[1] === '' ? [] : fields[1].split(' '),
+      author: fields[2],
+      email: fields[3],
+      date: Number.isFinite(date) ? date : 0,
+      subject: fields[5],
+    })
+  }
+  return commits
+}
+
+/**
+ * Locate the repository that contains a directory.
+ * @param {string} cwd - absolute directory.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<{ root: string } | { error: object }>}
+ */
+async function locateRepository(cwd, signal) {
+  const result = await runGit(cwd, ['rev-parse', '--show-toplevel'], signal)
+  if (result.aborted) return { error: { ok: false, code: 'cancelled', message: 'Cancelled' } }
+  if (result.missing) {
+    return { error: { ok: false, code: 'git-not-found', message: 'Git executable not found on PATH' } }
+  }
+  if (result.code !== 0) {
+    return {
+      error: {
+        ok: false,
+        code: 'not-a-repo',
+        message: cleanError(result.stderr) || `Not a git repository: ${cwd}`,
+      },
+    }
+  }
+  const root = resolve(result.stdout.trim())
+  if (!root) return { error: { ok: false, code: 'not-a-repo', message: `Not a git repository: ${cwd}` } }
+  return { root }
+}
+
+/**
+ * Collect the whole repository snapshot served to the browser.
+ * @param {string} cwdInput - the Session's working directory.
+ * @param {{ limit: number, branch: string | null, fresh: boolean }} options - request options.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<object>}
+ */
+async function collectRepository(cwdInput, options, signal) {
+  const cwd = resolve(cwdInput)
+  const key = JSON.stringify({ cwd, limit: options.limit, branch: options.branch })
+  if (!options.fresh) {
+    const cached = cache.get(key)
+    if (cached !== undefined && Date.now() - cached.time < CACHE_TTL_MS) return cached.value
+  }
+
+  const located = await locateRepository(cwd, signal)
+  if (located.error !== undefined) return { ...located.error, cwd }
+  const root = located.root
+
+  const [statusResult, refsResult, symbolicResult, headResult] = await Promise.all([
+    runGit(root, configured(['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']), signal),
+    runGit(root, ['for-each-ref', `--format=${REF_FORMAT}`, 'refs/heads', 'refs/remotes', 'refs/tags'], signal),
+    runGit(root, ['symbolic-ref', '--short', '-q', 'HEAD'], signal),
+    runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], signal),
+  ])
+  if (statusResult.aborted || refsResult.aborted || headResult.aborted) {
+    return { ok: false, code: 'cancelled', message: 'Cancelled', cwd }
+  }
+
+  const status = parseStatus(statusResult.stdout)
+  const refs = parseRefs(refsResult.stdout)
+  const headHash = headResult.code === 0 ? headResult.stdout.trim() : null
+  const branchName = symbolicResult.code === 0 ? symbolicResult.stdout.trim() : null
+  const head = {
+    hash: headHash,
+    branch: branchName || status.branch.head,
+    detached: branchName === null,
+    upstream: status.branch.upstream,
+    ahead: status.branch.ahead,
+    behind: status.branch.behind,
+  }
+
+  // Validate a requested branch against the refs we know, then log its ancestry.
+  let selectedRef = null
+  if (options.branch) {
+    const known = [...refs.heads, ...refs.remotes].find(ref => ref.name === options.branch)
+    if (known !== undefined) selectedRef = known.type === 'head' ? `refs/heads/${known.name}` : `refs/remotes/${known.name}`
+  }
+  const logArgs = ['log', '--date-order', `--max-count=${options.limit + 1}`, `--format=${LOG_FORMAT}`]
+  if (selectedRef !== null) {
+    logArgs.push(selectedRef)
+  } else {
+    logArgs.push('--all')
+    if (headHash !== null) logArgs.push('HEAD')
+  }
+  logArgs.push('--')
+  const logResult = await runGit(root, configured(logArgs), signal)
+  if (logResult.aborted) return { ok: false, code: 'cancelled', message: 'Cancelled', cwd }
+
+  let commits = []
+  if (logResult.code === 0) {
+    commits = parseLog(logResult.stdout)
+  } else if (headHash === null && /does not have any commits yet|unknown revision|bad revision/i.test(logResult.stderr)) {
+    commits = []
+  } else if (logResult.missing) {
+    return { ok: false, code: 'git-not-found', message: 'Git executable not found on PATH', cwd }
+  } else {
+    return { ok: false, code: 'git-failed', message: cleanError(logResult.stderr) || 'git log failed', cwd, root }
+  }
+
+  const truncated = commits.length > options.limit
+  const visible = truncated ? commits.slice(0, options.limit) : commits
+  const withRefs = visible.map(commit => ({
+    ...commit,
+    isHead: commit.hash === headHash,
+    refs: refs.byHash.get(commit.hash) || [],
+  }))
+
+  const [stagedStats, worktreeStats] = await Promise.all([
+    runGit(root, configured(['diff', '--cached', '--numstat', '-z', '--']), signal),
+    runGit(root, configured(['diff', '--numstat', '-z', '--']), signal),
+  ])
+  if (!stagedStats.aborted && !worktreeStats.aborted) {
+    const stagedMap = parseNumstat(stagedStats.stdout)
+    const worktreeMap = parseNumstat(worktreeStats.stdout)
+    for (const entry of status.entries) {
+      if (entry.kind === 'untracked') continue
+      entry.stats = {
+        staged: stagedMap.get(entry.path) || null,
+        worktree: worktreeMap.get(entry.path) || null,
+      }
+    }
+  }
+
+  const value = {
+    ok: true,
+    cwd,
+    repo: { root, name: basename(root) || root },
+    head,
+    refs: { heads: refs.heads, remotes: refs.remotes, tags: refs.tags },
+    commits: withRefs,
+    status: { branch: status.branch, entries: status.entries, counts: status.counts },
+    truncated,
+    limit: options.limit,
+    fetchedAt: Date.now(),
+  }
+
+  cache.set(key, { time: Date.now(), value })
+  if (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next()
+    if (!oldest.done) cache.delete(oldest.value)
+  }
+  return value
+}
+
+/**
+ * Answer a JSON body.
+ * @param {object} body - JSON-serializable payload.
+ * @param {number} status - HTTP status.
+ * @returns {Response}
+ */
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  })
+}
+
+/**
+ * Read a required directory parameter.
+ * @param {URLSearchParams} params - request query.
+ * @returns {string | undefined}
+ */
+function directoryParameter(params) {
+  const cwd = params.get('cwd')
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsolute(cwd)) return undefined
+  return cwd.trim()
+}
+
+/**
+ * Resolve a repository-relative file path and refuse escapes.
+ * @param {string} root - repository root.
+ * @param {string} input - user-supplied path.
+ * @returns {string | undefined} the absolute path, or undefined when it escapes.
+ */
+function containedPath(root, input) {
+  const normalized = String(input).replace(/\\/g, '/').replace(/^\/+/, '')
+  if (normalized === '' || normalized.includes('\u0000')) return undefined
+  const absolute = resolve(root, normalized)
+  const rel = relative(root, absolute)
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
+  return absolute
+}
+
+/**
+ * The data endpoint.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleData(url, signal) {
+  const params = url.searchParams
+  const cwd = directoryParameter(params)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  const limitRaw = Number(params.get('limit'))
+  const limit = Number.isFinite(limitRaw) ? Math.min(2000, Math.max(20, Math.floor(limitRaw))) : 300
+  const branch = params.get('branch')
+  const fresh = params.get('fresh') === '1'
+  const value = await collectRepository(cwd, { limit, branch: branch && branch !== '' ? branch : null, fresh }, signal)
+  return jsonResponse(value)
+}
+
+/**
+ * One commit's details.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleCommit(url, signal) {
+  const params = url.searchParams
+  const cwd = directoryParameter(params)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  const hash = String(params.get('hash') || '').trim()
+  if (!/^[0-9a-f]{4,64}$/i.test(hash)) return jsonResponse({ ok: false, code: 'bad-hash', message: 'Invalid commit hash' }, 400)
+  const located = await locateRepository(resolve(cwd), signal)
+  if (located.error !== undefined) return jsonResponse(located.error)
+  const result = await runGit(located.root, configured(['show', '-s', '--no-color', '--format=' + DETAIL_FORMAT, hash, '--']), signal)
+  if (result.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
+  if (result.code !== 0) return jsonResponse({ ok: false, code: 'git-failed', message: cleanError(result.stderr) || 'git show failed' })
+  const fields = result.stdout.split('\u0000')
+  if (fields.length < 10) return jsonResponse({ ok: false, code: 'git-failed', message: 'Unexpected git show output' })
+  const [commitHash, parents, author, email, authorDate, committer, committerEmail, commitDate, subject, body] = fields
+  return jsonResponse({
+    ok: true,
+    commit: {
+      hash: commitHash,
+      parents: parents === '' ? [] : parents.split(' '),
+      author,
+      email,
+      authorDate: Number(authorDate),
+      committer,
+      committerEmail,
+      commitDate: Number(commitDate),
+      subject,
+      body: String(body).replace(/\s+$/, ''),
+    },
+  })
+}
+
+/**
+ * The working-tree diff of one file, or the content of one untracked file.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleDiff(url, signal) {
+  const params = url.searchParams
+  const cwd = directoryParameter(params)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  const path = params.get('path')
+  if (typeof path !== 'string' || path === '') return jsonResponse({ ok: false, code: 'bad-request', message: 'path is required' }, 400)
+  const staged = params.get('staged') === '1'
+  const untracked = params.get('untracked') === '1'
+  const located = await locateRepository(resolve(cwd), signal)
+  if (located.error !== undefined) return jsonResponse(located.error)
+  const root = located.root
+  const absolute = containedPath(root, path)
+  if (absolute === undefined) return jsonResponse({ ok: false, code: 'bad-path', message: 'Path escapes the repository' }, 400)
+
+  if (untracked) {
+    try {
+      const stat = await fsp.stat(absolute)
+      if (!stat.isFile()) return jsonResponse({ ok: false, code: 'not-a-file', message: 'Not a regular file' })
+      if (stat.size > MAX_BUFFER_BYTES) return jsonResponse({ ok: false, code: 'too-large', message: 'File is too large to display' })
+      const buffer = await fsp.readFile(absolute)
+      if (buffer.includes(0)) return jsonResponse({ ok: true, diff: '', binary: true, truncated: false })
+      const content = buffer.toString('utf8')
+      const lines = content.split(/\r?\n/)
+      const body = lines.map(line => `+${line}`).join('\n')
+      return jsonResponse({ ok: true, path, diff: `--- /dev/null\n+++ b/${path}\n${body}`, binary: false, truncated: false })
+    } catch (error) {
+      return jsonResponse({ ok: false, code: 'read-failed', message: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  const relativePath = relative(root, absolute).replace(/\\/g, '/')
+  const args = ['diff', '--no-color', '--no-ext-diff', '--no-textconv', ...(staged ? ['--cached'] : []), '--', relativePath]
+  const result = await runGit(root, configured(args), signal)
+  if (result.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
+  if (result.code !== 0) return jsonResponse({ ok: false, code: 'git-failed', message: cleanError(result.stderr) || 'git diff failed' })
+  let diff = result.stdout
+  let truncated = false
+  if (diff.length > 500_000) {
+    diff = diff.slice(0, 500_000)
+    truncated = true
+  }
+  const binary = /^Binary files .* differ$/m.test(diff) || diff.includes('GIT binary patch')
+  return jsonResponse({ ok: true, path: relativePath, diff, binary, truncated })
+}
+
+/**
+ * Host header spellings the bound loopback (or configured) listener answers.
+ * A browser page served by this listener uses one of them; a DNS-rebound page
+ * carries its own domain instead and is refused.
+ * @param {{ host: string, port: number | undefined }} server - the Web server service.
+ * @returns {Set<string>}
+ */
+function allowedHosts(server) {
+  const names = new Set()
+  const host = server.host
+  const port = server.port
+  if (typeof host !== 'string' || host === '' || port === undefined) return names
+  names.add(host)
+  if (host === '127.0.0.1' || host === '::1') {
+    names.add('127.0.0.1')
+    names.add('localhost')
+    names.add('::1')
+  }
+  const hosts = new Set()
+  for (const name of names) {
+    hosts.add(`${name}:${port}`)
+    if (name.includes(':')) hosts.add(`[${name}]:${port}`)
+  }
+  return hosts
+}
+
+/**
+ * The single route resource for `/git-graph/*`.
+ * @param {Request} request - Fetch request.
+ * @param {import('@deepseek-ai/cordis').Context['webServer']} server - the Web server service owning the route.
+ * @returns {Promise<Response>}
+ */
+async function handleRequest(request, server) {
+  const url = new URL(request.url)
+  const hosts = allowedHosts(server)
+  const host = request.headers.get('host')
+  if (host !== null && hosts.size > 0 && !hosts.has(host)) {
+    return jsonResponse({ ok: false, code: 'forbidden', message: 'Unexpected Host header' }, 403)
+  }
+  const site = request.headers.get('sec-fetch-site')
+  if (site !== null && site !== 'same-origin' && site !== 'none') {
+    return jsonResponse({ ok: false, code: 'forbidden', message: 'Cross-origin request refused' }, 403)
+  }
+  try {
+    if (url.pathname === `${ROUTE}/data`) return await handleData(url, request.signal)
+    if (url.pathname === `${ROUTE}/commit`) return await handleCommit(url, request.signal)
+    if (url.pathname === `${ROUTE}/diff`) return await handleDiff(url, request.signal)
+    return jsonResponse({ ok: false, code: 'not-found', message: 'Unknown git-graph endpoint' }, 404)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return jsonResponse({ ok: false, code: 'internal', message })
+  }
+}
+
+/** Required Host services: the HTTP carrier this plugin adds its route to. */
+export const inject = ['webServer']
+
+/**
+ * Register the repository-data route for this plugin's lifetime.
+ * @param {import('@deepseek-ai/cordis').Context} ctx - Host context.
+ */
+export function apply(ctx) {
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: ROUTE,
+    resource: request => handleRequest(request, ctx.webServer),
+  }), 'git-graph: repository data route')
+}

@@ -1,0 +1,104 @@
+# Git graph
+
+A Git graph in the DSH right sidebar. It shows every local and remote branch,
+the commit graph, and the working tree's uncommitted changes, so a session's
+repository is readable without leaving the harness.
+
+Behaviour and the 12-colour lane palette follow
+[mhutchie/vscode-git-graph](https://github.com/mhutchie/vscode-git-graph) (MIT);
+this implementation is original and built against the DSH Client Slot API.
+
+## Open it
+
+- Open the right sidebar, pick **Git graph** from the guide page, or
+- press `Ctrl+Shift+G` (`Cmd+Shift+G` on macOS).
+
+The existing **Open sidebar** button in the conversation header opens the
+sidebar; the plugin contributes the **Git graph** card to that sidebar, and the
+toolbar's refresh control (or `Ctrl+R` while the page has focus) reloads it.
+
+## What it shows
+
+- **All branches** by default: `git log --all`, so local branches, remote
+  branches, tags, and `HEAD` all appear with their reference labels.
+- **Commit graph** with lanes, merge curves, merge rings, and the current
+  `HEAD` ring; the graph and labels are drawn in the pane, not in an iframe.
+- **Local/remote emphasis**: history reachable only from remote branches is
+  drawn at about 55% opacity and remote branch labels are muted, while
+  local-branch history stays at full strength. The checked-out commit is
+  highlighted with a filled row, a bolder subject, and a double HEAD ring.
+- **Uncommitted changes** in a collapsible card above the graph: staged,
+  unstaged, untracked, and conflicted files, each with its status letter and,
+  for tracked files, line counts. Click a file to read its diff (untracked
+  files open as an added file).
+- **Commit details**: click a row for the full message, author, committer,
+  parents, and a copyable hash.
+- **Branch filter** to restrict the graph to one local or remote branch, and
+  **Load more** to extend the commit page.
+- Auto-refresh every 10 seconds while the tab is visible; the refresh button
+  forces a read.
+
+## Requirements
+
+- Git on the Host `PATH`. Windows, macOS, and Linux builds work.
+- The DSH Web GUI, which provides `ctx.webServer`. The Host half registers one
+  same-origin route, `/git-graph/*`, under the loopback server that already
+  serves the GUI.
+
+## How it works
+
+The Host half is a small read-only Git client. Each request runs a bounded set
+of read commands (`rev-parse`, `for-each-ref`, `log`, `status --porcelain=v2`,
+`diff --numstat`, `diff`, `show`) in the session's working directory, sets
+`GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, and scrubs ambient
+`GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` so the command cannot be redirected
+to another repository. Nothing is written to the repository and no network
+operation is performed.
+
+The browser half registers the `git-graph` tab type with
+`ctx.sidebarRightTabs`, its guide card, the `git.graph` shortcut, the body in
+`sidebar.right.pane.tab`, and a chip title. It reads the Session's `cwd` from
+`useSessions`, fetches the Host route, and lays the commits out in lanes with
+cubic merge curves. Copy goes through the host locale namespace (`gitGraph`),
+and surfaces and text use `--dsw-alias-*` theme tokens; only lane colours use
+the data-visualisation palette.
+
+The route answers only `GET`/`HEAD` on the loopback Web server. It refuses a
+`Host` header that is not a spelling of the bound listener, which blocks DNS
+rebinding, and refuses a `Sec-Fetch-Site: cross-site` request. It does not
+verify the GUI's authentication token, so a local process that can already
+reach the loopback port can still read repository metadata; that is the same
+local exposure as running `git` yourself, and the data is read-only. Responses
+are not cached by the browser (`Cache-Control: no-store`); the Host keeps a
+1.5-second cache to collapse near-simultaneous reads from two panes.
+
+## Limitations
+
+- Read-only: no fetch, pull, push, checkout, branch, stash, or commit actions.
+- Commit details stop at metadata and the message; there is no per-commit
+  changed-file list or per-commit diff viewer.
+- A page holds at most 2000 commits; a single response defaults to 300.
+- Diffs are truncated at 500 KB and the viewer draws at most 2500 lines.
+- Submodules and nested repositories appear as their recorded gitlink commit,
+  not as their own graph.
+- A very wide history compresses lanes; beyond about 25 active lanes the graph
+  column clips rather than growing without bound.
+- The Host route exists only in compositions that mount
+  `@deepseek-ai/dsh-host-webserver` (the shipped Web bundle does).
+- The route accepts the bound listener's `Host` spellings only, so a reverse
+  proxy that presents a different host is refused by design.
+- Lane colours are a data-visualisation palette (the Git Graph reference
+  palette), not theme tokens; text, controls, and surfaces use `--dsw-alias-*`
+  tokens and follow the active theme.
+
+## Layout
+
+```
+git-graph/
+├── cordis.patch.yml   Host row
+├── index.js           Host route: Git reads and JSON
+├── client.js          Tab type, guide card, graph UI
+├── locale/*.json      Plugin Manager title and description
+├── icon.svg           Plugin icon
+└── README.md
+```
