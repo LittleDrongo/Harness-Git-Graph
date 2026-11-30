@@ -496,7 +496,6 @@ window.__ModuleLoader__.load({
         segmentList.push({ d: `M ${targetX} ${mid + curve} L ${targetX} ${ROW_H}`, color: edge.color, width: 1.6 })
       }
       const color = LANE_COLORS[row.lane % LANE_COLORS.length]
-      const merge = Array.isArray(row.commit.parents) && row.commit.parents.length > 1
       return h('svg', {
         width,
         height: ROW_H,
@@ -514,17 +513,23 @@ window.__ModuleLoader__.load({
         strokeLinecap: 'round',
       })),
       row.commit.isHead === true
-        ? h(Fragment, null,
-          h('circle', { cx: xOf(row.lane), cy: mid, r: 11, fill: 'none', stroke: color, strokeWidth: 1, opacity: 0.18 }),
-          h('circle', { cx: xOf(row.lane), cy: mid, r: 8.5, fill: 'none', stroke: color, strokeWidth: 1.5, opacity: 0.9 }))
+        ? h('path', {
+          // A hill over the active commit, not a cup-like ring around it.
+          d: `M ${xOf(row.lane) - 8} ${mid - 3} Q ${xOf(row.lane)} ${mid - 15} ${xOf(row.lane) + 8} ${mid - 3}`,
+          fill: color,
+          fillOpacity: 0.2,
+          stroke: color,
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+        })
         : null,
       h('circle', {
         cx: xOf(row.lane),
         cy: mid,
         r: 4.5,
-        fill: merge ? 'var(--dsw-alias-bg-base)' : color,
-        stroke: merge ? color : 'none',
-        strokeWidth: merge ? 2 : 0,
+        fill: color,
+        stroke: 'none',
+        strokeWidth: 0,
       }))
     }
 

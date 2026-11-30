@@ -21,12 +21,14 @@ toolbar's refresh control (or `Ctrl+R` while the page has focus) reloads it.
 
 - **All branches** by default: `git log --all`, so local branches, remote
   branches, tags, and `HEAD` all appear with their reference labels.
-- **Commit graph** with lanes, merge curves, merge rings, and the current
-  `HEAD` ring; the graph and labels are drawn in the pane, not in an iframe.
+- **Commit graph** with lanes and merge curves; the checked-out commit gets a
+  small hill marker above its filled node. The graph and labels are drawn in
+  the pane, not in an iframe.
 - **Local/remote emphasis**: history reachable only from remote branches is
   drawn at about 55% opacity and remote branch labels are muted, while
   local-branch history stays at full strength. The checked-out commit is
-  highlighted with a filled row, a bolder subject, and a double HEAD ring.
+  highlighted with a filled row, a bolder subject, and a hill marker above
+  its node.
 - **Uncommitted changes** in a collapsible card above the graph: staged,
   unstaged, untracked, and conflicted files, each with its status letter and,
   for tracked files, line counts. Click a file to read its diff (untracked
