@@ -424,7 +424,7 @@ window.__ModuleLoader__.load({
         const first = parents[0]
         if (first !== undefined) {
           const existing = after.indexOf(first)
-          if (existing !== -1) edges.push({ to: existing, color: LANE_COLORS[lane % LANE_COLORS.length] })
+          if (existing !== -1) edges.push({ to: existing, parent: first, color: LANE_COLORS[lane % LANE_COLORS.length] })
           else after[lane] = first
         }
         for (let index = 1; index < parents.length; index += 1) {
@@ -434,26 +434,29 @@ window.__ModuleLoader__.load({
             // A merge edge belongs to the branch it joins, so its corner and
             // its short run down the target lane use the target lane colour,
             // not the merge commit's own (usually main) colour.
-            edges.push({ to: existing, color: LANE_COLORS[existing % LANE_COLORS.length] })
+            edges.push({ to: existing, parent, color: LANE_COLORS[existing % LANE_COLORS.length] })
             continue
           }
           const target = allocate(after)
           after[target] = parent
-          edges.push({ to: target, color: LANE_COLORS[target % LANE_COLORS.length] })
+          edges.push({ to: target, parent, color: LANE_COLORS[target % LANE_COLORS.length] })
         }
         rows.push({ commit, lane, before, after, edges })
         lanes = after
       }
       let maxLanes = 1
       for (const row of rows) maxLanes = Math.max(maxLanes, row.before.length, row.after.length)
-      return { rows, maxLanes }
+      const positions = new Map()
+      rows.forEach((row, index) => {
+        positions.set(row.commit.hash, { row: index, lane: row.lane })
+      })
+      return { rows, maxLanes, positions }
     }
 
     /** One row's graph drawing. */
-    function GraphCell({ row, laneWidth, width }) {
+    function GraphCell({ row, rowIndex, laneWidth, width, positions }) {
       const xOf = lane => GRAPH_PAD + lane * laneWidth
       const mid = ROW_H / 2
-      const curve = Math.min(8, mid)
       const segmentList = []
       const length = Math.max(row.before.length, row.after.length)
       for (let lane = 0; lane < length; lane += 1) {
@@ -487,13 +490,22 @@ window.__ModuleLoader__.load({
         })
       }
       for (const edge of row.edges) {
-        const targetX = xOf(edge.to)
+        const parent = positions.get(edge.parent)
+        if (parent === undefined || parent.lane === row.lane) continue
+        // Draw the whole branch-to-parent connection in one curve that lands on
+        // the parent commit. It must not run along the target lane: a short
+        // vertical there would paint part of another branch's line.
+        const y1 = mid
+        const y2 = (parent.row - rowIndex) * ROW_H + mid
+        if (y2 <= y1) continue
+        const x1 = xOf(row.lane)
+        const x2 = xOf(parent.lane)
+        const bend = Math.min(14, (y2 - y1) / 2)
         segmentList.push({
-          d: `M ${xOf(row.lane)} ${mid} C ${xOf(row.lane)} ${mid + curve}, ${targetX} ${mid + curve}, ${targetX} ${mid + curve}`,
+          d: `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`,
           color: edge.color,
-          width: 1.8,
+          width: 2,
         })
-        segmentList.push({ d: `M ${targetX} ${mid + curve} L ${targetX} ${ROW_H}`, color: edge.color, width: 1.6 })
       }
       const color = LANE_COLORS[row.lane % LANE_COLORS.length]
       return h('svg', {
@@ -502,7 +514,7 @@ window.__ModuleLoader__.load({
         viewBox: `0 0 ${width} ${ROW_H}`,
         'aria-hidden': true,
         focusable: 'false',
-        style: { display: 'block', overflow: 'hidden' },
+        style: { display: 'block', overflow: 'visible' },
       },
       segmentList.map((segment, index) => h('path', {
         key: `s${index}`,
@@ -554,7 +566,7 @@ window.__ModuleLoader__.load({
     }
 
     /** One commit row. */
-    function CommitRow({ row, index, laneWidth, graphWidth, selected, scope, onOpen, onFocus, tabIndex, t }) {
+    function CommitRow({ row, index, laneWidth, graphWidth, selected, scope, positions, onOpen, onFocus, tabIndex, t }) {
       const commit = row.commit
       const color = LANE_COLORS[row.lane % LANE_COLORS.length]
       const refsLabel = Array.isArray(commit.refs) && commit.refs.length > 0
@@ -577,7 +589,7 @@ window.__ModuleLoader__.load({
         title: commit.subject || shortHash(commit.hash),
       },
       h('span', { className: 'gg-graph-cell' },
-        h(GraphCell, { row, laneWidth, width: graphWidth })),
+        h(GraphCell, { row, rowIndex: index, laneWidth, width: graphWidth, positions })),
       h('span', { className: 'gg-main' },
         h('span', { className: 'gg-line' },
           h(RefChips, { refs: commit.refs, color, t }),
@@ -1084,6 +1096,7 @@ window.__ModuleLoader__.load({
                       graphWidth,
                       selected: false,
                       scope: scopes.get(row.commit.hash) || 'local',
+                      positions: layout.positions,
                       tabIndex: index === focusIndex ? 0 : -1,
                       onFocus: setFocusIndex,
                       onOpen: commit => {
