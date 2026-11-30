@@ -400,6 +400,7 @@ window.__ModuleLoader__.load({
       const rows = []
       let lanes = []
       let vertical = []
+      const primary = new Map()
       const allocate = list => {
         for (let index = 0; index < list.length; index += 1) {
           if (list[index] === null || list[index] === undefined) return index
@@ -407,10 +408,17 @@ window.__ModuleLoader__.load({
         list.push(null)
         return list.length - 1
       }
+      const laneExpecting = (hash, list) => {
+        const preferred = primary.get(hash)
+        if (preferred !== undefined && list[preferred] === hash) return preferred
+        return list.indexOf(hash)
+      }
       for (const commit of commits) {
         const before = lanes.slice()
         const beforeVertical = vertical.slice()
         let lane = before.indexOf(commit.hash)
+        const preferredLane = primary.get(commit.hash)
+        if (preferredLane !== undefined && before[preferredLane] === commit.hash) lane = preferredLane
         if (lane === -1) {
           lane = allocate(lanes)
           lanes[lane] = commit.hash
@@ -418,6 +426,7 @@ window.__ModuleLoader__.load({
           beforeVertical[lane] = false
           vertical[lane] = false
         }
+        primary.set(commit.hash, lane)
         const after = lanes.slice()
         const afterVertical = vertical.slice()
         for (let index = 0; index < after.length; index += 1) {
@@ -432,30 +441,37 @@ window.__ModuleLoader__.load({
         afterVertical[lane] = false
         const first = parents[0]
         if (first !== undefined) {
-          const existing = after.indexOf(first)
+          const existing = laneExpecting(first, after)
           if (existing !== -1) {
-            edges.push({ to: existing, parent: first, color: LANE_COLORS[lane % LANE_COLORS.length] })
+            // Keep this branch's own lane alive down to the shared parent.
+            // The parent row will merge it into the existing (primary) lane
+            // with a short corner, so the branch line stays vertical and never
+            // repaints the target lane.
+            after[lane] = first
+            afterVertical[lane] = true
+            if (!primary.has(first)) primary.set(first, existing)
           } else {
             after[lane] = first
             afterVertical[lane] = true
+            if (!primary.has(first)) primary.set(first, lane)
           }
         }
         for (let index = 1; index < parents.length; index += 1) {
           const parent = parents[index]
-          const existing = after.indexOf(parent)
+          const existing = laneExpecting(parent, after)
           if (existing !== -1) {
             // A merge edge belongs to the branch it joins, so its corner and
             // its short run down the target lane use the target lane colour,
             // not the merge commit's own (usually main) colour.
             edges.push({ to: existing, parent, color: LANE_COLORS[existing % LANE_COLORS.length] })
+            if (!primary.has(parent)) primary.set(parent, existing)
             continue
           }
           const target = allocate(after)
           after[target] = parent
-          // The branch starts here: its line arrives through the long curve,
-          // so no vertical pass-through runs above the parent commit.
-          afterVertical[target] = false
+          afterVertical[target] = true
           edges.push({ to: target, parent, color: LANE_COLORS[target % LANE_COLORS.length] })
+          if (!primary.has(parent)) primary.set(parent, target)
         }
         rows.push({ commit, lane, before, after, beforeVertical, afterVertical, edges })
         lanes = after
@@ -514,27 +530,28 @@ window.__ModuleLoader__.load({
         })
       }
       for (const edge of row.edges) {
-        const parent = positions.get(edge.parent)
-        if (parent === undefined || parent.lane === row.lane) continue
-        // Draw the whole branch-to-parent connection in one curve that lands on
-        // the parent commit. It must not run along the target lane: a short
-        // vertical there would paint part of another branch's line.
-        const y1 = mid
-        const y2 = (parent.row - rowIndex) * ROW_H + mid
-        if (y2 <= y1) continue
-        const x1 = xOf(row.lane)
-        const x2 = xOf(parent.lane)
-        const bend = Math.min(14, (y2 - y1) / 2)
-        // Approach the parent at an angle: a vertical tangent would leave a
-        // short dead-looking stub above a branch's first commit.
-        const endX = x2 - (x2 - x1) * 0.35
+        const targetX = xOf(edge.to)
+        const targetBefore = row.beforeVertical[edge.to] === true
+        const targetAfter = row.afterVertical[edge.to] === true
         const edgeRemote = scope === 'remote' || scopeOf(edge.parent) === 'remote'
+        const opacity = edgeRemote ? 0.5 : 1
+        const dip = Math.min(10, mid - 4)
+        // Join the branch lane at this row, then let that lane run down to the
+        // parent. The corner belongs to the branch, not to the target line.
         segmentList.push({
-          d: `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${endX} ${y2 - bend}, ${x2} ${y2}`,
+          d: `M ${xOf(row.lane)} ${mid} C ${xOf(row.lane)} ${mid + dip}, ${targetX} ${mid + dip}, ${targetX} ${mid + dip}`,
           color: edge.color,
           width: 2,
-          opacity: edgeRemote ? 0.5 : 1,
+          opacity,
         })
+        if (!targetBefore && targetAfter) {
+          segmentList.push({
+            d: `M ${targetX} ${mid + dip} L ${targetX} ${ROW_H}`,
+            color: edge.color,
+            width: 1.8,
+            opacity,
+          })
+        }
       }
       const color = LANE_COLORS[row.lane % LANE_COLORS.length]
       return h('svg', {
