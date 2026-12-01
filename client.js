@@ -690,7 +690,8 @@ window.__ModuleLoader__.load({
     }
 
     /** The dashed uncommitted-changes card above the graph. */
-    function WipCard({ data, open, onToggle, onDiff, t }) {
+    function WipCard({ data, open, onToggle, onDiff, groupFolders, onToggleGroup, t }) {
+      const [collapsed, setCollapsed] = useState(() => new Set())
       const counts = data.status.counts
       const sections = [
         { key: 'conflicted', label: t('wip.conflicted'), files: data.status.entries.filter(entry => entry.kind === 'conflicted') },
@@ -700,43 +701,92 @@ window.__ModuleLoader__.load({
       ]
       const visibleSections = sections.filter(section => section.files.length > 0)
       const summary = counts.total === 1 ? t('wip.oneFile') : t('wip.files', { n: counts.total })
-      return h('section', { className: 'gg-wip' },
-        h('button', {
+
+      const toggleFolder = key => setCollapsed(previous => {
+        const next = new Set(previous)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+
+      const fileRow = (section, entry, depth, showFullPath) => {
+        const letter = section.key === 'untracked' ? '?' : section.key === 'conflicted' ? 'U' : section.key === 'staged' ? entry.x : entry.y
+        const kind = section.key === 'untracked' ? 'untracked' : section.key === 'conflicted' ? 'unmerged' : (section.key === 'staged' ? entry.indexKind : entry.worktreeKind)
+        const stats = section.key === 'staged' ? entry.stats && entry.stats.staged : entry.stats && entry.stats.worktree
+        return h('button', {
+          key: `${section.key}:${entry.path}`,
           type: 'button',
-          className: 'gg-wip-head',
-          onClick: onToggle,
-          'aria-expanded': open,
+          className: 'gg-file',
+          style: depth === 0 ? undefined : { paddingLeft: 6 + depth * 14 },
+          title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
+          onClick: () => onDiff(entry, section.key),
         },
-        h('span', { className: 'gg-wip-dot' }),
-        h('span', { className: 'gg-wip-titles' },
-          h('span', { className: 'gg-wip-title' }, t('wip.title')),
-          h('span', { className: 'gg-wip-sub' }, summary)),
-        h(ChevronIcon, { open })),
+        h('span', { className: `gg-badge is-${kind}`, 'aria-label': t(`status.${kind}`) }, letter),
+        h('span', { className: 'gg-file-path' }, showFullPath ? entry.path : entry.name || entry.path),
+        stats !== null && stats !== undefined
+          ? h('span', { className: 'gg-file-stats' },
+            stats.additions !== null && stats.additions > 0 ? h('span', { className: 'gg-add' }, `+${stats.additions}`) : null,
+            stats.deletions !== null && stats.deletions > 0 ? h('span', { className: 'gg-del' }, `−${stats.deletions}`) : null)
+          : null)
+      }
+
+      const renderTree = (section, node, depth) => {
+        const folders = [...node.folders.values()].sort((left, right) => left.name.localeCompare(right.name))
+        const sortedFiles = node.files.slice().sort((left, right) => left.name.localeCompare(right.name))
+        return h(Fragment, null,
+          folders.map(folder => {
+            const { node: target, label } = compactFolder(folder)
+            const folderKey = `${section.key}:${target.path}`
+            const isCollapsed = collapsed.has(folderKey)
+            return h(Fragment, { key: `d:${folderKey}` },
+              h('button', {
+                type: 'button',
+                className: 'gg-detail-folder',
+                style: { paddingLeft: 6 + depth * 14 },
+                onClick: () => toggleFolder(folderKey),
+                'aria-expanded': !isCollapsed,
+              },
+              h(ChevronIcon, { open: !isCollapsed }),
+              h(FolderIcon, { size: 13 }),
+              h('span', { className: 'gg-detail-folder-name' }, label),
+              h('span', { className: 'gg-detail-folder-count' }, String(countTreeFiles(target)))),
+              isCollapsed ? null : renderTree(section, target, depth + 1))
+          }),
+          sortedFiles.map(entry => fileRow(section, entry, depth, false)))
+      }
+
+      return h('section', { className: 'gg-wip' },
+        h('div', { className: 'gg-wip-head' },
+          h('button', {
+            type: 'button',
+            className: 'gg-wip-toggle',
+            onClick: onToggle,
+            'aria-expanded': open,
+          },
+          h('span', { className: 'gg-wip-dot' }),
+          h('span', { className: 'gg-wip-titles' },
+            h('span', { className: 'gg-wip-title' }, t('wip.title')),
+            h('span', { className: 'gg-wip-sub' }, summary)),
+          h(ChevronIcon, { open })),
+          open
+            ? h('button', {
+              type: 'button',
+              className: 'gg-icon-button',
+              onClick: onToggleGroup,
+              title: groupFolders ? t('detail.flatList') : t('detail.groupFolders'),
+              'aria-label': groupFolders ? t('detail.flatList') : t('detail.groupFolders'),
+              'aria-pressed': groupFolders,
+            }, groupFolders ? h(ListIcon) : h(FolderIcon))
+            : null),
         open
           ? h('div', { className: 'gg-wip-body' },
             visibleSections.map(section => h('div', { className: 'gg-section', key: section.key },
               h('div', { className: 'gg-section-title' },
                 h('span', null, section.label),
                 h('span', { className: 'gg-section-count' }, String(section.files.length))),
-              section.files.map((entry, index) => {
-                const letter = section.key === 'untracked' ? '?' : section.key === 'conflicted' ? 'U' : section.key === 'staged' ? entry.x : entry.y
-                const kind = section.key === 'untracked' ? 'untracked' : section.key === 'conflicted' ? 'unmerged' : (section.key === 'staged' ? entry.indexKind : entry.worktreeKind)
-                const stats = section.key === 'staged' ? entry.stats && entry.stats.staged : entry.stats && entry.stats.worktree
-                return h('button', {
-                  key: `${section.key}:${entry.path}:${index}`,
-                  type: 'button',
-                  className: 'gg-file',
-                  title: entry.origPath !== null && entry.origPath !== undefined ? `${entry.origPath} → ${entry.path}` : entry.path,
-                  onClick: () => onDiff(entry, section.key),
-                },
-                h('span', { className: `gg-badge is-${kind}`, 'aria-label': t(`status.${kind}`) }, letter),
-                h('span', { className: 'gg-file-path' }, entry.path),
-                stats !== null && stats !== undefined
-                  ? h('span', { className: 'gg-file-stats' },
-                    stats.additions !== null && stats.additions > 0 ? h('span', { className: 'gg-add' }, `+${stats.additions}`) : null,
-                    stats.deletions !== null && stats.deletions > 0 ? h('span', { className: 'gg-del' }, `−${stats.deletions}`) : null)
-                  : null)
-              }))) )
+              groupFolders
+                ? renderTree(section, buildFileTree(section.files), 0)
+                : section.files.map(entry => fileRow(section, entry, 0, true)))))
           : null,
       )
     }
@@ -1122,6 +1172,7 @@ window.__ModuleLoader__.load({
       const [spin, setSpin] = useState(false)
       const [tick, setTick] = useState(0)
       const [wipOpen, setWipOpen] = useState(true)
+      const [wipGroupFolders, setWipGroupFolders] = useState(false)
       const [wipDiff, setWipDiff] = useState(null)
       const [selectedCommit, setSelectedCommit] = useState(null)
       const [detailHeight, setDetailHeight] = useState(340)
@@ -1348,6 +1399,8 @@ window.__ModuleLoader__.load({
                       setSelectedCommit(null)
                       setWipDiff({ file, section })
                     },
+                    groupFolders: wipGroupFolders,
+                    onToggleGroup: () => setWipGroupFolders(value => !value),
                     t,
                   })
                   : null,
@@ -1433,9 +1486,9 @@ window.__ModuleLoader__.load({
 .gg-icon-button:disabled { opacity:.6; cursor:default; }
 .gg-scroll { flex:1 1 auto; min-height:0; overflow:auto; overscroll-behavior:contain; }
 .gg-wip { border-bottom:1px solid var(--dsw-alias-border-l2); }
-.gg-wip-head { display:flex; align-items:center; gap:8px; width:100%; padding:8px 10px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
-.gg-wip-head:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); }
-.gg-wip-head:disabled { cursor:default; }
+.gg-wip-head { display:flex; align-items:center; gap:2px; padding:0 6px 0 0; }
+.gg-wip-toggle { flex:1 1 auto; min-width:0; display:flex; align-items:center; gap:8px; padding:8px 2px 8px 10px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.gg-wip-toggle:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .gg-wip-dot { flex:0 0 auto; width:10px; height:10px; border-radius:50%; border:1.5px dashed var(--dsw-alias-label-tertiary); }
 .gg-wip-titles { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:1px; }
 .gg-wip-title { font-weight:600; }
