@@ -8,6 +8,31 @@ Behaviour and the 12-colour lane palette follow
 [mhutchie/vscode-git-graph](https://github.com/mhutchie/vscode-git-graph) (MIT);
 this implementation is original and built against the DSH Client Slot API.
 
+## Screenshots
+
+Rendered from the plugin's components with a sample repository. The plugin
+follows the harness language, so there is no separate language switch. Click
+any screenshot to open it full size.
+
+<p align="center">
+  <a href="docs/images/git-graph-en.png"><img src="docs/images/git-graph-en.png" width="45%" alt="Git graph in English"></a>
+  <a href="docs/images/git-graph-ru.png"><img src="docs/images/git-graph-ru.png" width="45%" alt="Граф Git на русском"></a>
+</p>
+<p align="center">
+  <a href="docs/images/git-graph-zh.png"><img src="docs/images/git-graph-zh.png" width="45%" alt="Git 图谱（中文）"></a>
+</p>
+<p align="center"><sub>English · Русский · 中文</sub></p>
+
+## Localization
+
+The interface ships in English, Russian, and Chinese and follows the harness's
+active language (Settings → General → Language). The tab title, guide card,
+toolbar, uncommitted-changes card, branch filter, commit details, diff controls,
+and error titles and hints all come from the `gitGraph` locale namespace. Git's
+own diagnostics are shown as captured. Repository content — branch names, tags,
+and commit messages — is shown as-is. Adding a language means registering one
+dictionary and making that locale available in DSH.
+
 ## Open it
 
 - Open the right sidebar, pick **Git graph** from the guide page, or
@@ -64,8 +89,9 @@ The browser half registers the `git-graph` tab type with
 `ctx.sidebarRightTabs`, its guide card, the `git.graph` shortcut, the body in
 `sidebar.right.pane.tab`, and a chip title. It reads the Session's `cwd` from
 `useSessions`, fetches the Host route, and lays the commits out in lanes with
-cubic merge curves. Copy goes through the host locale namespace (`gitGraph`),
-and surfaces and text use `--dsw-alias-*` theme tokens; only lane colours use
+cubic merge curves. Copy is registered in the host locale namespace
+(`gitGraph`) from built-in English, Russian, and Chinese dictionaries, and
+surfaces and text use `--dsw-alias-*` theme tokens; only lane colours use
 the data-visualisation palette.
 
 The route answers only `GET`/`HEAD` on the loopback Web server. It refuses a
@@ -104,8 +130,9 @@ are not cached by the browser (`Cache-Control: no-store`); the Host keeps a
 git-graph/
 ├── cordis.patch.yml   Host row
 ├── index.js           Host route: Git reads and JSON
-├── client.js          Tab type, guide card, graph UI
-├── locale/*.json      Plugin Manager title and description
+├── client.js          Tab type, guide card, graph UI, en/ru/zh copy
+├── locale/*.json      Plugin Manager title and description (en/ru/zh)
+├── docs/images/       Screenshots in English, Russian, and Chinese
 ├── icon.svg           Plugin icon
 └── README.md
 ```

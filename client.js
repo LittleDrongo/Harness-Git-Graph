@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
     ]
 
     const EN = {
-      'type.label': 'Git',
+      'type.label': 'Git graph',
       'guide.title': 'Git graph',
       'guide.description': 'Every branch, commits, and uncommitted changes',
       'shortcut.label': 'Open Git graph',
@@ -72,6 +72,9 @@ window.__ModuleLoader__.load({
       'back': 'Back',
       'copyHash': 'Copy hash',
       'copied': 'Copied',
+      'ref.branch': 'branch',
+      'ref.remote': 'remote branch',
+      'ref.tag': 'tag',
       'parents': 'Parents',
       'author': 'Author',
       'committed': 'Committed',
@@ -81,12 +84,14 @@ window.__ModuleLoader__.load({
       'diff.binary': 'Binary file — no text diff',
       'diff.empty': 'No changes to show',
       'diff.truncated': 'Diff truncated at 500 KB',
+      'diff.moreLines': '… {n} more lines',
       'diff.untracked': 'Untracked file',
       'diff.label': 'Diff',
       'detail.loading': 'Reading commit…',
       'detail.files': 'Files',
       'detail.noFiles': 'No file changes',
       'detail.showingFiles': 'Showing {shown} of {total} files',
+      'detail.filesError': 'Could not list files: {message}',
       'detail.close': 'Close',
       'detail.groupFolders': 'Group by folders',
       'detail.flatList': 'Flat list',
@@ -103,6 +108,12 @@ window.__ModuleLoader__.load({
       'error.commit': 'Could not load this commit',
       'error.diff': 'Could not load this diff',
       'error.retry': 'Try again',
+      'error.network': 'The request to the Host failed',
+      'error.cancelled': 'Cancelled',
+      'error.tooLarge': 'File is too large to display',
+      'error.notFile': 'Not a regular file',
+      'error.readFailed': 'Could not read the file',
+      'emptyResponse': 'Empty response from the Host',
       'status.modified': 'Modified',
       'status.added': 'Added',
       'status.deleted': 'Deleted',
@@ -112,10 +123,11 @@ window.__ModuleLoader__.load({
       'status.unmerged': 'Unmerged',
       'status.untracked': 'Untracked',
       'status.changed': 'Changed',
+      'common.unknown': 'unknown',
     }
 
     const RU = {
-      'type.label': 'Git',
+      'type.label': 'Граф Git',
       'guide.title': 'Граф Git',
       'guide.description': 'Все ветки, коммиты и незакоммиченные изменения',
       'shortcut.label': 'Открыть граф Git',
@@ -132,7 +144,7 @@ window.__ModuleLoader__.load({
       'notRepo': 'Это не репозиторий Git',
       'notRepoHint': 'Выполните git init в этой папке или откройте папку внутри репозитория.',
       'gitMissing': 'Git не найден в PATH',
-      'gitMissingHint': 'Установите Git и перезапустите harness.',
+      'gitMissingHint': 'Установите Git и перезапустите DSH.',
       'retry': 'Повторить',
       'empty': 'Коммитов пока нет',
       'empty.filtered': 'В этой ветке нет коммитов',
@@ -140,7 +152,7 @@ window.__ModuleLoader__.load({
       'wip.title': 'Незакоммиченные изменения',
       'wip.clean': 'Рабочее дерево чисто',
       'wip.staged': 'В индексе',
-      'wip.unstaged': 'В рабочем дереве',
+      'wip.unstaged': 'Не в индексе',
       'wip.untracked': 'Неотслеживаемые',
       'wip.conflicted': 'Конфликты',
       'wip.files': 'Файлов: {n}',
@@ -150,6 +162,9 @@ window.__ModuleLoader__.load({
       'back': 'Назад',
       'copyHash': 'Копировать хеш',
       'copied': 'Скопировано',
+      'ref.branch': 'ветка',
+      'ref.remote': 'удалённая ветка',
+      'ref.tag': 'тег',
       'parents': 'Родители',
       'author': 'Автор',
       'committed': 'Создан',
@@ -159,12 +174,14 @@ window.__ModuleLoader__.load({
       'diff.binary': 'Бинарный файл — текстового диффа нет',
       'diff.empty': 'Изменений нет',
       'diff.truncated': 'Дифф обрезан на 500 КБ',
+      'diff.moreLines': '… ещё строк: {n}',
       'diff.untracked': 'Неотслеживаемый файл',
       'diff.label': 'Дифф',
       'detail.loading': 'Чтение коммита…',
       'detail.files': 'Файлы',
       'detail.noFiles': 'Файлы не изменены',
       'detail.showingFiles': 'Показаны {shown} из {total} файлов',
+      'detail.filesError': 'Не удалось получить список файлов: {message}',
       'detail.close': 'Закрыть',
       'detail.groupFolders': 'Группировать по папкам',
       'detail.flatList': 'Плоский список',
@@ -176,24 +193,31 @@ window.__ModuleLoader__.load({
       'time.now': 'сейчас',
       'time.minutes': '{n} мин',
       'time.hours': '{n} ч',
-      'time.days': '{n} дн',
+      'time.days': '{n} дн.',
       'error.title': 'Не удалось прочитать репозиторий',
       'error.commit': 'Не удалось загрузить коммит',
       'error.diff': 'Не удалось загрузить дифф',
       'error.retry': 'Попробовать снова',
+      'error.network': 'Не удалось выполнить запрос к Host',
+      'error.cancelled': 'Отменено',
+      'error.tooLarge': 'Файл слишком велик для отображения',
+      'error.notFile': 'Это не обычный файл',
+      'error.readFailed': 'Не удалось прочитать файл',
+      'emptyResponse': 'Пустой ответ от Host',
       'status.modified': 'Изменён',
       'status.added': 'Добавлен',
       'status.deleted': 'Удалён',
       'status.renamed': 'Переименован',
       'status.copied': 'Скопирован',
       'status.typechange': 'Сменился тип',
-      'status.unmerged': 'Не слит',
+      'status.unmerged': 'Конфликт',
       'status.untracked': 'Неотслеживаемый',
       'status.changed': 'Изменён',
+      'common.unknown': 'неизвестно',
     }
 
     const ZH = {
-      'type.label': 'Git',
+      'type.label': 'Git 图谱',
       'guide.title': 'Git 图谱',
       'guide.description': '所有分支、提交与未提交的更改',
       'shortcut.label': '打开 Git 图谱',
@@ -210,11 +234,11 @@ window.__ModuleLoader__.load({
       'notRepo': '不是 Git 仓库',
       'notRepoHint': '在此文件夹运行 git init，或打开仓库内的文件夹。',
       'gitMissing': '未在 PATH 中找到 Git',
-      'gitMissingHint': '安装 Git 后重启 harness。',
+      'gitMissingHint': '安装 Git 后重启 DSH。',
       'retry': '重试',
       'empty': '还没有提交',
       'empty.filtered': '此分支没有提交',
-      'detached': '分离的 HEAD',
+      'detached': 'HEAD 分离',
       'wip.title': '未提交的更改',
       'wip.clean': '工作区干净',
       'wip.staged': '已暂存',
@@ -228,24 +252,29 @@ window.__ModuleLoader__.load({
       'back': '返回',
       'copyHash': '复制哈希',
       'copied': '已复制',
+      'ref.branch': '分支',
+      'ref.remote': '远程分支',
+      'ref.tag': '标签',
       'parents': '父提交',
       'author': '作者',
       'committed': '提交时间',
       'committer': '提交者',
-      'message': '消息',
+      'message': '提交信息',
       'diff.loading': '正在读取差异…',
       'diff.binary': '二进制文件 — 无文本差异',
       'diff.empty': '没有可显示的更改',
       'diff.truncated': '差异已在 500 KB 处截断',
+      'diff.moreLines': '… 还有 {n} 行',
       'diff.untracked': '未跟踪文件',
       'diff.label': '差异',
       'detail.loading': '正在读取提交…',
       'detail.files': '文件',
-      'detail.noFiles': '文件无更改',
+      'detail.noFiles': '没有文件更改',
       'detail.showingFiles': '显示 {shown} / {total} 个文件',
+      'detail.filesError': '无法列出文件：{message}',
       'detail.close': '关闭',
       'detail.groupFolders': '按文件夹分组',
-      'detail.flatList': '平铺列表',
+      'detail.flatList': '扁平列表',
       'more': '加载更多提交',
       'limit.reached': '已达提交上限',
       'truncated': '显示前 {n} 个提交',
@@ -259,6 +288,12 @@ window.__ModuleLoader__.load({
       'error.commit': '无法加载该提交',
       'error.diff': '无法加载该差异',
       'error.retry': '重试',
+      'error.network': '向 Host 的请求失败',
+      'error.cancelled': '已取消',
+      'error.tooLarge': '文件太大，无法显示',
+      'error.notFile': '不是常规文件',
+      'error.readFailed': '无法读取文件',
+      'emptyResponse': 'Host 返回了空响应',
       'status.modified': '已修改',
       'status.added': '已添加',
       'status.deleted': '已删除',
@@ -268,6 +303,7 @@ window.__ModuleLoader__.load({
       'status.unmerged': '未合并',
       'status.untracked': '未跟踪',
       'status.changed': '已更改',
+      'common.unknown': '未知',
     }
 
     /** The guide card artwork: a small branch graph. */
@@ -344,11 +380,18 @@ window.__ModuleLoader__.load({
       return typeof hash === 'string' ? hash.slice(0, 7) : ''
     }
 
+    /** The active document language, or undefined to follow the browser. */
+    function documentLocale() {
+      if (typeof document === 'undefined' || document.documentElement === null) return undefined
+      const lang = document.documentElement.lang
+      return typeof lang === 'string' && lang !== '' ? lang : undefined
+    }
+
     /** Format an absolute date for a tooltip. */
     function formatDate(seconds) {
       const date = new Date(Number(seconds) * 1000)
       if (Number.isNaN(date.getTime())) return ''
-      return date.toLocaleString()
+      return date.toLocaleString(documentLocale())
     }
 
     /** Relative time using the plugin's own vocabulary. */
@@ -360,7 +403,7 @@ window.__ModuleLoader__.load({
       if (diff < 3600) return t('time.minutes', { n: Math.floor(diff / 60) })
       if (diff < 86400) return t('time.hours', { n: Math.floor(diff / 3600) })
       if (diff < 86400 * 30) return t('time.days', { n: Math.floor(diff / 86400) })
-      return new Date(value * 1000).toLocaleDateString()
+      return new Date(value * 1000).toLocaleDateString(documentLocale())
     }
 
     /** Build one API URL for this plugin's Host route. */
@@ -639,7 +682,7 @@ window.__ModuleLoader__.load({
           key: `${ref.type}:${ref.name}:${index}`,
           className: `gg-ref${ref.current === true ? ' is-current' : ''}${ref.type === 'tag' ? ' is-tag' : ''}${ref.type === 'remote' ? ' is-remote' : ''}`,
           style: { '--ref-color': color },
-          title: `${ref.type === 'tag' ? 'tag' : ref.type === 'remote' ? 'remote' : 'branch'} ${ref.name}`,
+          title: `${ref.type === 'tag' ? t('ref.tag') : ref.type === 'remote' ? t('ref.remote') : t('ref.branch')} ${ref.name}`,
         },
         h('span', { className: 'gg-ref-dot' }),
         h('span', { className: 'gg-ref-name' }, ref.name))),
@@ -656,7 +699,8 @@ window.__ModuleLoader__.load({
       const refsLabel = Array.isArray(commit.refs) && commit.refs.length > 0
         ? ` [${commit.refs.map(ref => ref.name).join(', ')}]`
         : ''
-      const label = `${commit.subject || shortHash(commit.hash)}, ${commit.author || 'unknown'}, ${relativeTime(commit.date, t)}, ${shortHash(commit.hash)}${refsLabel}`
+      const author = commit.author || t('common.unknown')
+      const label = `${commit.subject || shortHash(commit.hash)}, ${author}, ${relativeTime(commit.date, t)}, ${shortHash(commit.hash)}${refsLabel}`
       return h('button', {
         type: 'button',
         className: 'gg-row',
@@ -679,7 +723,7 @@ window.__ModuleLoader__.load({
           h(RefChips, { refs: commit.refs, color, t }),
           h('span', { className: 'gg-subject' }, commit.subject || shortHash(commit.hash))),
         h('span', { className: 'gg-meta', title: formatDate(commit.date) },
-          `${commit.author || 'unknown'} · ${relativeTime(commit.date, t)} · ${shortHash(commit.hash)}`)))
+          `${author} · ${relativeTime(commit.date, t)} · ${shortHash(commit.hash)}`)))
     }
 
     /** The dashed uncommitted-changes card above the graph. */
@@ -726,8 +770,8 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'gg-file-path' }, entry.path),
                 stats !== null && stats !== undefined
                   ? h('span', { className: 'gg-file-stats' },
-                    stats.additions !== null ? h('span', { className: 'gg-add' }, `+${stats.additions}`) : null,
-                    stats.deletions !== null ? h('span', { className: 'gg-del' }, `−${stats.deletions}`) : null)
+                    stats.additions !== null && stats.additions > 0 ? h('span', { className: 'gg-add' }, `+${stats.additions}`) : null,
+                    stats.deletions !== null && stats.deletions > 0 ? h('span', { className: 'gg-del' }, `−${stats.deletions}`) : null)
                   : null)
               }))) )
           : null,
@@ -748,10 +792,22 @@ window.__ModuleLoader__.load({
         ? title
         : code === 'not-a-repo' ? t('notRepo') : code === 'git-not-found' ? t('gitMissing') : t('error.title')
       const hint = code === 'not-a-repo' ? t('notRepoHint') : code === 'git-not-found' ? t('gitMissingHint') : null
+      // A localized hint replaces the Host's English diagnostic; anything else
+      // stays visible as technical detail (for example, git's own stderr).
+      const knownDetail = code === 'too-large' ? t('error.tooLarge')
+        : code === 'not-a-file' ? t('error.notFile')
+          : code === 'read-failed' ? t('error.readFailed')
+            : null
+      const detail = hint !== null
+        ? null
+        : knownDetail !== null ? knownDetail
+          : code === 'network' ? t('error.network')
+            : code === 'cancelled' ? t('error.cancelled')
+              : error && error.message ? error.message : null
       return h('div', { className: 'gg-center', role: 'alert' },
         h('span', { className: 'gg-error-title' }, resolvedTitle),
         hint !== null ? h('span', { className: 'gg-error-message' }, hint) : null,
-        error && error.message ? h('span', { className: 'gg-error-message' }, error.message) : null,
+        detail !== null ? h('span', { className: 'gg-error-message' }, detail) : null,
         onRetry !== undefined
           ? h('button', { type: 'button', className: 'gg-button', onClick: onRetry }, t('error.retry'))
           : null)
@@ -832,7 +888,7 @@ window.__ModuleLoader__.load({
           })),
         payload.truncated === true ? h('div', { className: 'gg-diff-note' }, t('diff.truncated')) : null,
         lines.length > shown.length
-          ? h('div', { className: 'gg-diff-note' }, `… ${lines.length - shown.length}`)
+          ? h('div', { className: 'gg-diff-note' }, t('diff.moreLines', { n: lines.length - shown.length }))
           : null)
     }
 
@@ -961,7 +1017,7 @@ window.__ModuleLoader__.load({
         fetchJson('commit', { cwd, hash }, controller.signal).then(payload => {
           if (!alive) return
           if (payload !== null && payload !== undefined && payload.ok === true) setCommit(payload.commit)
-          else setError(payload || { ok: false, message: 'Empty response' })
+          else setError(payload || { ok: false, message: t('emptyResponse') })
         }).catch(failure => {
           if (!alive || (failure !== null && failure !== undefined && failure.name === 'AbortError')) return
           setError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
@@ -1004,8 +1060,8 @@ window.__ModuleLoader__.load({
       },
       h('span', { className: `gg-badge is-${commitFileKind(file.status)}` }, file.status || 'M'),
       h('span', { className: 'gg-detail-file-path' }, fullPath ? file.path : file.name || file.path),
-      file.additions !== null ? h('span', { className: 'gg-add' }, `+${file.additions}`) : null,
-      file.deletions !== null ? h('span', { className: 'gg-del' }, `−${file.deletions}`) : null)
+      file.additions !== null && file.additions > 0 ? h('span', { className: 'gg-add' }, `+${file.additions}`) : null,
+      file.deletions !== null && file.deletions > 0 ? h('span', { className: 'gg-del' }, `−${file.deletions}`) : null)
       const renderTree = (node, depth) => {
         const folders = [...node.folders.values()].sort((left, right) => left.name.localeCompare(right.name))
         const sortedFiles = node.files.slice().sort((left, right) => left.name.localeCompare(right.name))
@@ -1095,7 +1151,7 @@ window.__ModuleLoader__.load({
                 commit.filesTruncated
                   ? h('div', { className: 'gg-detail-note' }, t('detail.showingFiles', { shown: files.length, total: commit.filesTotal }))
                   : null,
-                commit.filesError ? h('div', { className: 'gg-detail-note' }, commit.filesError) : null)))
+                commit.filesError ? h('div', { className: 'gg-detail-note' }, t('detail.filesError', { message: commit.filesError })) : null)))
     }
 
     /**
@@ -1172,7 +1228,7 @@ window.__ModuleLoader__.load({
             setData(payload)
             setError(null)
           } else {
-            setError(payload || { ok: false, message: 'Empty response' })
+            setError(payload || { ok: false, message: t('emptyResponse') })
           }
         }).catch(failure => {
           if (!alive) return
@@ -1240,7 +1296,7 @@ window.__ModuleLoader__.load({
         fetchJson(endpoint, params, controller.signal).then(payload => {
           if (!alive) return
           if (payload !== null && payload !== undefined && payload.ok === true) setPanelData(payload)
-          else setPanelError(payload || { ok: false, message: 'Empty response' })
+          else setPanelError(payload || { ok: false, message: t('emptyResponse') })
         }).catch(failure => {
           if (!alive) return
           if (failure !== null && failure !== undefined && failure.name === 'AbortError') return
@@ -1630,7 +1686,11 @@ window.__ModuleLoader__.load({
           shortcutsCtx.effect(() => shortcutsCtx.shortcuts.register({
             id: 'git.graph',
             label: () => t('shortcut.label'),
-            aliases: ['git graph', 'commits', 'branches'],
+            aliases: [
+              'git graph', 'commits', 'branches',
+              'граф git', 'коммиты', 'ветки',
+              'git 图谱', '提交', '分支',
+            ],
             defaults: {
               'desktop:windows': { code: 'KeyG', modifiers: ['primary', 'shift'] },
               'desktop:macos': { code: 'KeyG', modifiers: ['primary', 'shift'] },
