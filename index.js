@@ -636,11 +636,14 @@ async function handleCommit(url, signal) {
   const fields = result.stdout.split('\u0000')
   if (fields.length < 10) return jsonResponse({ ok: false, code: 'git-failed', message: 'Unexpected git show output' })
   const [commitHash, parents, author, email, authorDate, committer, committerEmail, commitDate, subject, body] = fields
+  const parentList = parents === '' ? [] : parents.split(' ')
+  const fileInfo = await collectCommitFiles(located.root, commitHash, parentList[0] || null, signal)
+  if (fileInfo.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
   return jsonResponse({
     ok: true,
     commit: {
       hash: commitHash,
-      parents: parents === '' ? [] : parents.split(' '),
+      parents: parentList,
       author,
       email,
       authorDate: Number(authorDate),
@@ -649,8 +652,107 @@ async function handleCommit(url, signal) {
       commitDate: Number(commitDate),
       subject,
       body: String(body).replace(/\s+$/, ''),
+      files: fileInfo.files,
+      filesTotal: fileInfo.total,
+      filesTruncated: fileInfo.truncated,
+      filesError: fileInfo.error || null,
     },
   })
+}
+
+/** Files listed on one commit card; a larger commit still reports the total. */
+const MAX_COMMIT_FILES = 300
+
+/**
+ * List the files one commit changed against its first parent.
+ * @param {string} root - repository root.
+ * @param {string} hash - commit hash.
+ * @param {string | null} parent - first parent hash, null for the root commit.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<{ files: object[], total: number, truncated: boolean, aborted?: boolean, error?: string }>}
+ */
+async function collectCommitFiles(root, hash, parent, signal) {
+  const nameArgs = parent === null
+    ? ['show', '--format=', '--name-status', '-M', hash, '--']
+    : ['diff', '--name-status', '-M', parent, hash, '--']
+  const nameResult = await runGit(root, configured(nameArgs), signal)
+  if (nameResult.aborted) return { files: [], total: 0, truncated: false, aborted: true }
+  if (nameResult.code !== 0) {
+    return { files: [], total: 0, truncated: false, error: cleanError(nameResult.stderr) || 'git diff failed' }
+  }
+  const numArgs = parent === null
+    ? ['show', '--format=', '--numstat', '-z', '-M', hash, '--']
+    : ['diff', '--numstat', '-z', '-M', parent, hash, '--']
+  const numResult = await runGit(root, configured(numArgs), signal)
+  const stats = numResult.code === 0 ? parseNumstat(numResult.stdout) : new Map()
+  const files = []
+  for (const line of nameResult.stdout.split(/\r?\n/)) {
+    if (!line) continue
+    const parts = line.split('\t')
+    if (parts.length < 2) continue
+    const status = parts[0].slice(0, 1)
+    const origPath = parts.length > 2 ? parts[1] : null
+    const path = parts.length > 2 ? parts[2] : parts[1]
+    if (!path) continue
+    const stat = stats.get(path)
+    files.push({
+      path,
+      origPath,
+      status,
+      additions: stat === undefined ? null : stat.additions,
+      deletions: stat === undefined ? null : stat.deletions,
+    })
+  }
+  return {
+    files: files.slice(0, MAX_COMMIT_FILES),
+    total: files.length,
+    truncated: files.length > MAX_COMMIT_FILES,
+  }
+}
+
+/**
+ * One commit's patch against its first parent, or one file of it.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleCommitDiff(url, signal) {
+  const params = url.searchParams
+  const cwd = directoryParameter(params)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  const hash = String(params.get('hash') || '').trim()
+  if (!/^[0-9a-f]{4,64}$/i.test(hash)) return jsonResponse({ ok: false, code: 'bad-hash', message: 'Invalid commit hash' }, 400)
+  const requestedPath = params.get('path')
+  const located = await locateRepository(resolve(cwd), signal)
+  if (located.error !== undefined) return jsonResponse(located.error)
+  const root = located.root
+  let relativePath = null
+  if (typeof requestedPath === 'string' && requestedPath !== '') {
+    const absolute = containedPath(root, requestedPath)
+    if (absolute === undefined) return jsonResponse({ ok: false, code: 'bad-path', message: 'Path escapes the repository' }, 400)
+    relativePath = relative(root, absolute).replace(/\\/g, '/')
+  }
+  const parentResult = await runGit(root, configured(['show', '-s', '--format=%P', hash, '--']), signal)
+  if (parentResult.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
+  if (parentResult.code !== 0) {
+    return jsonResponse({ ok: false, code: 'git-failed', message: cleanError(parentResult.stderr) || 'git show failed' })
+  }
+  const parent = parentResult.stdout.trim().split(/\s+/)[0] || null
+  const args = parent === null
+    ? ['show', '--format=', '--no-color', '--no-ext-diff', '--no-textconv', '-M', hash, '--']
+    : ['diff', '--no-color', '--no-ext-diff', '--no-textconv', '-M', parent, hash, '--']
+  if (relativePath !== null) args.push(relativePath)
+  const result = await runGit(root, configured(args), signal)
+  if (result.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
+  if (result.code !== 0) return jsonResponse({ ok: false, code: 'git-failed', message: cleanError(result.stderr) || 'git diff failed' })
+  let diff = result.stdout
+  let truncated = false
+  if (diff.length > 500_000) {
+    diff = diff.slice(0, 500_000)
+    truncated = true
+  }
+  const binary = /^Binary files .* differ$/m.test(diff) || diff.includes('GIT binary patch')
+  return jsonResponse({ ok: true, path: relativePath, diff, binary, truncated })
 }
 
 /**
@@ -750,6 +852,7 @@ async function handleRequest(request, server) {
   try {
     if (url.pathname === `${ROUTE}/data`) return await handleData(url, request.signal)
     if (url.pathname === `${ROUTE}/commit`) return await handleCommit(url, request.signal)
+    if (url.pathname === `${ROUTE}/commit-diff`) return await handleCommitDiff(url, request.signal)
     if (url.pathname === `${ROUTE}/diff`) return await handleDiff(url, request.signal)
     return jsonResponse({ ok: false, code: 'not-found', message: 'Unknown git-graph endpoint' }, 404)
   } catch (error) {
