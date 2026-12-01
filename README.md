@@ -34,8 +34,10 @@ toolbar's refresh control (or `Ctrl+R` while the page has focus) reloads it.
   for tracked files, line counts. Click a file to read its diff (untracked
   files open as an added file). The card is omitted while the working tree is
   clean; ahead/behind stays visible in the toolbar.
-- **Commit details**: click a row for the full message, author, committer,
-  parents, and a copyable hash.
+- **Commit details**: click a row to open a resizable pane below the graph
+  while the graph stays visible. It shows the author, date, parents, message,
+  and the changed files with status and line counts. Files are grouped by
+  folder; a toggle switches to a flat list. The pane's top edge can be dragged.
 - **Branch filter** to restrict the graph to one local or remote branch, and
   **Load more** to extend the commit page.
 - Auto-refresh every 10 seconds while the tab is visible; the refresh button
@@ -78,8 +80,10 @@ are not cached by the browser (`Cache-Control: no-store`); the Host keeps a
 ## Limitations
 
 - Read-only: no fetch, pull, push, checkout, branch, stash, or commit actions.
-- Commit details stop at metadata and the message; there is no per-commit
-  changed-file list or per-commit diff viewer.
+- Commit details list the changed files but do not render a per-commit diff
+  viewer; working-tree files still open their diff.
+- A commit with more than 300 changed files lists the first 300 and reports the
+  total.
 - A page holds at most 2000 commits; a single response defaults to 300.
 - Diffs are truncated at 500 KB and the viewer draws at most 2500 lines.
 - Submodules and nested repositories appear as their recorded gitlink commit,

@@ -84,6 +84,12 @@ window.__ModuleLoader__.load({
       'diff.untracked': 'Untracked file',
       'diff.label': 'Diff',
       'detail.loading': 'Reading commit…',
+      'detail.files': 'Files',
+      'detail.noFiles': 'No file changes',
+      'detail.showingFiles': 'Showing {shown} of {total} files',
+      'detail.close': 'Close',
+      'detail.groupFolders': 'Group by folders',
+      'detail.flatList': 'Flat list',
       'more': 'Load more commits',
       'limit.reached': 'Commit limit reached',
       'truncated': 'Showing the first {n} commits',
@@ -156,6 +162,12 @@ window.__ModuleLoader__.load({
       'diff.untracked': 'Неотслеживаемый файл',
       'diff.label': 'Дифф',
       'detail.loading': 'Чтение коммита…',
+      'detail.files': 'Файлы',
+      'detail.noFiles': 'Файлы не изменены',
+      'detail.showingFiles': 'Показаны {shown} из {total} файлов',
+      'detail.close': 'Закрыть',
+      'detail.groupFolders': 'Группировать по папкам',
+      'detail.flatList': 'Плоский список',
       'more': 'Загрузить ещё коммиты',
       'limit.reached': 'Достигнут предел коммитов',
       'truncated': 'Показаны первые {n} коммитов',
@@ -228,6 +240,12 @@ window.__ModuleLoader__.load({
       'diff.untracked': '未跟踪文件',
       'diff.label': '差异',
       'detail.loading': '正在读取提交…',
+      'detail.files': '文件',
+      'detail.noFiles': '文件无更改',
+      'detail.showingFiles': '显示 {shown} / {total} 个文件',
+      'detail.close': '关闭',
+      'detail.groupFolders': '按文件夹分组',
+      'detail.flatList': '平铺列表',
       'more': '加载更多提交',
       'limit.reached': '已达提交上限',
       'truncated': '显示前 {n} 个提交',
@@ -300,6 +318,24 @@ window.__ModuleLoader__.load({
       return h('svg', { viewBox: '0 0 16 16', width: 12, height: 12, fill: 'none', 'aria-hidden': true },
         h('rect', { x: 5, y: 5, width: 8, height: 8, rx: 1.5, stroke: 'currentColor', strokeWidth: 1.2 }),
         h('path', { d: 'M11 5V3.8A1.3 1.3 0 0 0 9.7 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.9A1.3 1.3 0 0 0 3.8 11H5', stroke: 'currentColor', strokeWidth: 1.2 }),
+      )
+    }
+
+    function CloseIcon() {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
+      )
+    }
+
+    function FolderIcon({ size = 14 }) {
+      return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.3 1.4h3.1A1.5 1.5 0 0 1 12 5.9v5.6A1.5 1.5 0 0 1 10.5 13h-7A1.5 1.5 0 0 1 2 11.5v-7Z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+      )
+    }
+
+    function ListIcon({ size = 14 }) {
+      return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M3 4h10M3 8h10M3 12h10', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
       )
     }
 
@@ -851,6 +887,217 @@ window.__ModuleLoader__.load({
                 h(DiffView, { payload: panelData, t })))
     }
 
+    /** Map a name-status letter to the badge kind used by the working-tree card. */
+    function commitFileKind(status) {
+      switch (status) {
+        case 'A': return 'added'
+        case 'D': return 'deleted'
+        case 'R': return 'renamed'
+        case 'C': return 'copied'
+        case 'T': return 'typechange'
+        case 'U': return 'unmerged'
+        default: return 'modified'
+      }
+    }
+
+    /** Count files below one folder node. */
+    function countTreeFiles(node) {
+      let count = node.files.length
+      for (const child of node.folders.values()) count += countTreeFiles(child)
+      return count
+    }
+
+    /** Build a folder tree from the flat changed-file list. */
+    function buildFileTree(files) {
+      const root = { name: '', path: '', folders: new Map(), files: [] }
+      for (const file of files) {
+        const parts = String(file.path).split('/').filter(part => part !== '')
+        if (parts.length === 0) continue
+        let node = root
+        let path = ''
+        for (let index = 0; index < parts.length - 1; index += 1) {
+          path = path === '' ? parts[index] : `${path}/${parts[index]}`
+          let child = node.folders.get(parts[index])
+          if (child === undefined) {
+            child = { name: parts[index], path, folders: new Map(), files: [] }
+            node.folders.set(parts[index], child)
+          }
+          node = child
+        }
+        node.files.push({ ...file, name: parts[parts.length - 1] })
+      }
+      return root
+    }
+
+    /** Collapse a chain of single-child, file-less folders into one row label. */
+    function compactFolder(node) {
+      let cursor = node
+      let label = node.name
+      while (cursor.files.length === 0 && cursor.folders.size === 1) {
+        const only = [...cursor.folders.values()][0]
+        label = `${label}/${only.name}`
+        cursor = only
+      }
+      return { node: cursor, label }
+    }
+
+    /**
+     * Bottom pane for one commit: metadata, message, and the changed files
+     * grouped by folder (or as a flat list). The graph above stays visible.
+     */
+    function CommitDetailPane({ cwd, hash, height, onResize, onClose, groupFolders, onToggleGroup, t }) {
+      const [commit, setCommit] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState(null)
+      const [tick, setTick] = useState(0)
+      const [collapsed, setCollapsed] = useState(() => new Set())
+
+      useEffect(() => {
+        const controller = new AbortController()
+        let alive = true
+        setLoading(true)
+        setCommit(null)
+        setError(null)
+        fetchJson('commit', { cwd, hash }, controller.signal).then(payload => {
+          if (!alive) return
+          if (payload !== null && payload !== undefined && payload.ok === true) setCommit(payload.commit)
+          else setError(payload || { ok: false, message: 'Empty response' })
+        }).catch(failure => {
+          if (!alive || (failure !== null && failure !== undefined && failure.name === 'AbortError')) return
+          setError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
+        }).finally(() => {
+          if (alive) setLoading(false)
+        })
+        return () => {
+          alive = false
+          controller.abort()
+        }
+      }, [cwd, hash, tick])
+
+      const startResize = event => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        const startY = event.clientY
+        const startHeight = height
+        const move = moveEvent => onResize(Math.max(180, Math.min(680, startHeight + startY - moveEvent.clientY)))
+        const stop = () => {
+          window.removeEventListener('pointermove', move)
+          window.removeEventListener('pointerup', stop)
+        }
+        window.addEventListener('pointermove', move)
+        window.addEventListener('pointerup', stop, { once: true })
+      }
+
+      const files = commit !== null && Array.isArray(commit.files) ? commit.files : []
+      const body = commit !== null && commit.body && commit.body !== commit.subject ? commit.body : ''
+      const toggleFolder = path => setCollapsed(previous => {
+        const next = new Set(previous)
+        if (next.has(path)) next.delete(path)
+        else next.add(path)
+        return next
+      })
+      const fileRow = (file, depth, fullPath) => h('div', {
+        key: `f:${file.path}`,
+        className: 'gg-detail-file',
+        style: { paddingLeft: 8 + depth * 14 },
+        title: file.origPath ? `${file.origPath} → ${file.path}` : file.path,
+      },
+      h('span', { className: `gg-badge is-${commitFileKind(file.status)}` }, file.status || 'M'),
+      h('span', { className: 'gg-detail-file-path' }, fullPath ? file.path : file.name || file.path),
+      file.additions !== null ? h('span', { className: 'gg-add' }, `+${file.additions}`) : null,
+      file.deletions !== null ? h('span', { className: 'gg-del' }, `−${file.deletions}`) : null)
+      const renderTree = (node, depth) => {
+        const folders = [...node.folders.values()].sort((left, right) => left.name.localeCompare(right.name))
+        const sortedFiles = node.files.slice().sort((left, right) => left.name.localeCompare(right.name))
+        return h(Fragment, null,
+          folders.map(folder => {
+            const { node: target, label } = compactFolder(folder)
+            const isCollapsed = collapsed.has(target.path)
+            return h(Fragment, { key: `d:${target.path}` },
+              h('button', {
+                type: 'button',
+                className: 'gg-detail-folder',
+                style: { paddingLeft: 8 + depth * 14 },
+                onClick: () => toggleFolder(target.path),
+                'aria-expanded': !isCollapsed,
+              },
+              h(ChevronIcon, { open: !isCollapsed }),
+              h(FolderIcon, { size: 13 }),
+              h('span', { className: 'gg-detail-folder-name' }, label),
+              h('span', { className: 'gg-detail-folder-count' }, String(countTreeFiles(target)))),
+              isCollapsed ? null : renderTree(target, depth + 1))
+          }),
+          sortedFiles.map(file => fileRow(file, depth, false)))
+      }
+      return h('section', { className: 'gg-detail', style: { height } },
+        h('div', {
+          className: 'gg-detail-grip',
+          onPointerDown: startResize,
+          role: 'separator',
+          'aria-orientation': 'horizontal',
+          'aria-label': t('detail.files'),
+        }),
+        h('div', { className: 'gg-detail-head' },
+          h('span', { className: 'gg-hash' }, shortHash(hash)),
+          h('span', { className: 'gg-detail-subject', title: commit !== null ? commit.subject : '' },
+            commit !== null ? commit.subject : t('detail.loading')),
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: () => setTick(value => value + 1),
+            title: t('refresh'),
+            'aria-label': t('refresh'),
+            disabled: loading,
+          }, loading ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon)),
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: onClose,
+            title: t('detail.close'),
+            'aria-label': t('detail.close'),
+          }, h(CloseIcon))),
+        loading
+          ? h(LoadingView, { label: t('detail.loading') })
+          : error !== null
+            ? h(ErrorView, { error, t, title: t('error.commit'), onRetry: () => setTick(value => value + 1) })
+            : h(Fragment, null,
+              h('div', { className: 'gg-detail-meta' },
+                h('span', null, `${commit.author} <${commit.email}>`),
+                h('span', null, ` · ${formatDate(commit.authorDate)}`),
+                h('span', null, ` · ${t('parents')}: ${commit.parents.length}`)),
+              body !== ''
+                ? h('details', { className: 'gg-detail-message' },
+                  h('summary', null, t('message')),
+                  h('pre', { className: 'gg-message' }, body))
+                : null,
+              h('div', { className: 'gg-detail-files' },
+                h('div', { className: 'gg-detail-files-head' },
+                  h('span', null, t('detail.files')),
+                  h('span', {
+                    className: 'gg-count',
+                    title: commit.filesTruncated
+                      ? t('detail.showingFiles', { shown: files.length, total: commit.filesTotal })
+                      : undefined,
+                  }, commit.filesTruncated ? `${files.length} / ${commit.filesTotal}` : String(files.length)),
+                  h('button', {
+                    type: 'button',
+                    className: 'gg-icon-button',
+                    onClick: onToggleGroup,
+                    title: groupFolders ? t('detail.flatList') : t('detail.groupFolders'),
+                    'aria-label': groupFolders ? t('detail.flatList') : t('detail.groupFolders'),
+                    'aria-pressed': groupFolders,
+                  }, groupFolders ? h(ListIcon) : h(FolderIcon))),
+                files.length === 0
+                  ? h('div', { className: 'gg-detail-empty' }, t('detail.noFiles'))
+                  : groupFolders
+                    ? renderTree(buildFileTree(files), 0)
+                    : files.map(file => fileRow(file, 0, true)),
+                commit.filesTruncated
+                  ? h('div', { className: 'gg-detail-note' }, t('detail.showingFiles', { shown: files.length, total: commit.filesTotal }))
+                  : null,
+                commit.filesError ? h('div', { className: 'gg-detail-note' }, commit.filesError) : null)))
+    }
+
     /**
      * The tab body: toolbar, uncommitted-changes card, and commit graph.
      * @param props - composed slot props.
@@ -875,6 +1122,9 @@ window.__ModuleLoader__.load({
       const [panelError, setPanelError] = useState(null)
       const [panelLoading, setPanelLoading] = useState(false)
       const [panelTick, setPanelTick] = useState(0)
+      const [selectedCommit, setSelectedCommit] = useState(null)
+      const [detailHeight, setDetailHeight] = useState(340)
+      const [groupFolders, setGroupFolders] = useState(true)
       const [focusIndex, setFocusIndex] = useState(0)
       const abortRef = useRef(null)
       const rootRef = useRef(null)
@@ -889,6 +1139,7 @@ window.__ModuleLoader__.load({
         setBranch('')
         setLimit(INITIAL_LIMIT)
         setPanel(null)
+        setSelectedCommit(null)
         setFocusIndex(0)
         scrollTopRef.current = 0
         lastHashRef.current = null
@@ -1011,6 +1262,24 @@ window.__ModuleLoader__.load({
         const row = rootRef.current.querySelector(`[data-hash="${hash}"]`)
         if (row !== null && row !== undefined && typeof row.focus === 'function') row.focus({ preventScroll: true })
       }, [panel])
+
+      useEffect(() => {
+        if (selectedCommit === null) return undefined
+        lastHashRef.current = selectedCommit
+        if (rootRef.current === null) return undefined
+        const row = rootRef.current.querySelector(`[data-hash="${selectedCommit}"]`)
+        if (row === null) return undefined
+        const frame = requestAnimationFrame(() => row.scrollIntoView({ block: 'nearest' }))
+        return () => cancelAnimationFrame(frame)
+      }, [selectedCommit])
+
+      useEffect(() => {
+        if (selectedCommit !== null) return
+        const hash = lastHashRef.current
+        if (hash === null || rootRef.current === null) return
+        const row = rootRef.current.querySelector(`[data-hash="${hash}"]`)
+        if (row !== null && row !== undefined && typeof row.focus === 'function') row.focus({ preventScroll: true })
+      }, [selectedCommit])
 
       useEffect(() => {
         if (data === null || branch === '') return
@@ -1139,16 +1408,14 @@ window.__ModuleLoader__.load({
                       index,
                       laneWidth,
                       graphWidth,
-                      selected: false,
+                      selected: selectedCommit === row.commit.hash,
                       scope: scopes.get(row.commit.hash) || 'local',
                       scopes,
                       positions: layout.positions,
                       tabIndex: index === focusIndex ? 0 : -1,
                       onFocus: setFocusIndex,
                       onOpen: commit => {
-                        scrollTopRef.current = scrollRef.current === null ? 0 : scrollRef.current.scrollTop
-                        lastHashRef.current = commit.hash
-                        setPanel({ kind: 'commit', hash: commit.hash })
+                        setSelectedCommit(current => (current === commit.hash ? null : commit.hash))
                       },
                       t,
                     }))),
@@ -1162,7 +1429,20 @@ window.__ModuleLoader__.load({
                       disabled: fetching || atLimit,
                       onClick: () => setLimit(value => Math.min(MAX_LIMIT, value + LIMIT_STEP)),
                     }, atLimit ? t('limit.reached') : fetching ? t('loading') : t('more')))
-                  : null)))
+                  : null)),
+      selectedCommit !== null
+        ? h(CommitDetailPane, {
+          key: selectedCommit,
+          cwd,
+          hash: selectedCommit,
+          height: detailHeight,
+          onResize: setDetailHeight,
+          onClose: () => setSelectedCommit(null),
+          groupFolders,
+          onToggleGroup: () => setGroupFolders(value => !value),
+          t,
+        })
+        : null)
 
       if (panel !== null) {
         return h(Fragment, null,
@@ -1229,7 +1509,7 @@ window.__ModuleLoader__.load({
 .gg-rows { padding:4px 0; }
 .gg-row { display:flex; align-items:center; width:100%; height:40px; min-height:40px; padding:0 8px 0 0; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .gg-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
-.gg-row[data-selected="true"] { background:var(--dsw-alias-bg-layer-2); }
+.gg-row[data-selected="true"] { background:var(--dsw-alias-bg-layer-2); box-shadow:inset 2px 0 0 var(--dsw-alias-brand-primary); }
 .gg-row[data-scope="remote"] .gg-main { opacity:.62; }
 .gg-row[data-scope="remote"]:hover .gg-main, .gg-row[data-scope="remote"]:focus-visible .gg-main { opacity:1; }
 .gg-row[data-head="true"] { background:var(--dsw-alias-bg-layer-2); }
@@ -1287,6 +1567,31 @@ window.__ModuleLoader__.load({
 .gg-diff-line.is-file { color:var(--dsw-alias-label-tertiary); }
 .gg-diff-note { padding:6px 10px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
 .gg-diff-banner { padding:6px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-tertiary); font-size:11px; }
+.gg-detail { flex:0 0 auto; min-height:180px; max-height:75%; display:flex; flex-direction:column; border-top:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-base); }
+.gg-detail-grip { flex:0 0 auto; position:relative; height:7px; cursor:row-resize; touch-action:none; }
+.gg-detail-grip::after { content:''; position:absolute; left:50%; top:2px; width:32px; height:2px; margin-left:-16px; border-radius:999px; background:var(--dsw-alias-border-l2); }
+.gg-detail-grip:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-detail-grip:hover::after { background:var(--dsw-alias-brand-primary); }
+.gg-detail-head { flex:0 0 auto; display:flex; align-items:center; gap:6px; padding:4px 8px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.gg-detail-subject { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.gg-detail-meta { flex:0 0 auto; padding:4px 8px; color:var(--dsw-alias-label-tertiary); font-size:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-detail-message { flex:0 0 auto; margin:0 8px 4px; font-size:11px; }
+.gg-detail-message summary { cursor:pointer; color:var(--dsw-alias-label-tertiary); }
+.gg-detail-message .gg-message { max-height:80px; overflow:auto; margin-top:4px; }
+.gg-detail-files { flex:1 1 auto; min-height:0; overflow:auto; padding:2px 0 4px; border-top:1px solid var(--dsw-alias-border-l1); }
+.gg-detail-files-head { display:flex; align-items:center; gap:6px; box-sizing:border-box; padding:2px 8px; color:var(--dsw-alias-label-tertiary); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+.gg-detail-files-head .gg-count { margin-left:auto; padding:0; text-transform:none; letter-spacing:0; font-weight:400; }
+.gg-detail-file { display:flex; align-items:center; gap:6px; box-sizing:border-box; width:100%; padding:2px 8px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:default; }
+.gg-detail-file-path { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-detail-folder { display:flex; align-items:center; gap:4px; box-sizing:border-box; width:100%; padding:2px 8px; border:0; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; text-align:left; cursor:pointer; }
+.gg-detail-folder:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-detail-folder-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gg-detail-folder-count { flex:0 0 auto; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-detail-note { padding:3px 8px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-detail-empty { padding:8px; color:var(--dsw-alias-label-tertiary); }
+.gg-detail-diff { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; }
+.gg-detail-file-head { flex:0 0 auto; display:flex; align-items:center; gap:6px; padding:4px 8px; border-bottom:1px solid var(--dsw-alias-border-l1); font-size:10px; color:var(--dsw-alias-label-secondary); }
+.gg-detail > .gg-center { flex:1 1 auto; }
 .gg-title-icon { display:inline-flex; align-items:center; margin-right:5px; vertical-align:-2px; }
 `
 
