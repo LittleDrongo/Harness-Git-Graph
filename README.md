@@ -62,8 +62,9 @@ data.
   The folder/list toggle in the card header groups each section by folder or
   shows it flat. Click a file to open its diff in the same resizable bottom
   pane as commit details, while the graph stays visible (untracked files open
-  as an added file). The card is omitted while the working tree is clean;
-  ahead/behind stays visible in the toolbar.
+  as an added file). Drag the pane's top edge or use its expand button; the
+  close button dismisses it. The card is omitted while the working tree is
+  clean; ahead/behind stays visible in the toolbar.
 - **Commit details**: click a row to open a resizable pane below the graph
   while the graph stays visible. It shows the author, date, parents, message,
   and the changed files with status and line counts. Files are grouped by

@@ -79,6 +79,8 @@ window.__ModuleLoader__.load({
       'diff.moreLines': '… {n} more lines',
       'diff.untracked': 'Untracked file',
       'diff.label': 'Diff',
+      'diff.expand': 'Expand diff',
+      'diff.restore': 'Restore diff size',
       'detail.loading': 'Reading commit…',
       'detail.files': 'Files',
       'detail.noFiles': 'No file changes',
@@ -163,6 +165,8 @@ window.__ModuleLoader__.load({
       'diff.moreLines': '… ещё строк: {n}',
       'diff.untracked': 'Неотслеживаемый файл',
       'diff.label': 'Дифф',
+      'diff.expand': 'Развернуть дифф',
+      'diff.restore': 'Вернуть размер диффа',
       'detail.loading': 'Чтение коммита…',
       'detail.files': 'Файлы',
       'detail.noFiles': 'Файлы не изменены',
@@ -247,6 +251,8 @@ window.__ModuleLoader__.load({
       'diff.moreLines': '… 还有 {n} 行',
       'diff.untracked': '未跟踪文件',
       'diff.label': '差异',
+      'diff.expand': '展开差异',
+      'diff.restore': '还原差异大小',
       'detail.loading': '正在读取提交…',
       'detail.files': '文件',
       'detail.noFiles': '没有文件更改',
@@ -323,6 +329,19 @@ window.__ModuleLoader__.load({
     function ChevronIcon({ open }) {
       return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true, style: { transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .12s ease' } },
         h('path', { d: 'M6 4l4 4-4 4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    /** Double chevrons that expand a pane, or restore it when already expanded. */
+    function ExpandIcon({ expanded }) {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', {
+          d: expanded ? 'M4 11l4 4 4-4M4 7l4 4 4-4' : 'M4 5l4-4 4 4M4 9l4-4 4 4',
+          stroke: 'currentColor',
+          strokeWidth: 1.4,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
       )
     }
 
@@ -1117,7 +1136,7 @@ window.__ModuleLoader__.load({
      * Bottom pane for one working-tree file: its staged, unstaged, conflicted,
      * or untracked diff. The graph above stays visible.
      */
-    function WipDiffPane({ cwd, file, section, height, onResize, onClose, t }) {
+    function WipDiffPane({ cwd, file, section, height, expanded, onToggleExpand, onResize, onClose, t }) {
       const [payload, setPayload] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState(null)
@@ -1169,6 +1188,14 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'gg-icon-button',
+            onClick: onToggleExpand,
+            title: expanded ? t('diff.restore') : t('diff.expand'),
+            'aria-label': expanded ? t('diff.restore') : t('diff.expand'),
+            'aria-pressed': expanded,
+          }, h(ExpandIcon, { expanded })),
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
             onClick: () => setTick(value => value + 1),
             title: t('refresh'),
             'aria-label': t('refresh'),
@@ -1216,10 +1243,13 @@ window.__ModuleLoader__.load({
       const [wipDiff, setWipDiff] = useState(null)
       const [selectedCommit, setSelectedCommit] = useState(null)
       const [detailHeight, setDetailHeight] = useState(340)
+      const [diffHeight, setDiffHeight] = useState(340)
+      const [diffExpanded, setDiffExpanded] = useState(false)
       const [groupFolders, setGroupFolders] = useState(true)
       const [focusIndex, setFocusIndex] = useState(0)
       const abortRef = useRef(null)
       const fetchAbortRef = useRef(null)
+      const diffRestoreHeightRef = useRef(340)
       const rootRef = useRef(null)
       const scrollRef = useRef(null)
       const lastHashRef = useRef(null)
@@ -1239,6 +1269,8 @@ window.__ModuleLoader__.load({
         setLimit(INITIAL_LIMIT)
         setWipDiff(null)
         setSelectedCommit(null)
+        setDiffExpanded(false)
+        setDiffHeight(340)
         setFocusIndex(0)
         lastHashRef.current = null
       }, [cwd])
@@ -1551,9 +1583,29 @@ window.__ModuleLoader__.load({
             cwd,
             file: wipDiff.file,
             section: wipDiff.section,
-            height: detailHeight,
-            onResize: setDetailHeight,
-            onClose: () => setWipDiff(null),
+            height: diffHeight,
+            expanded: diffExpanded,
+            onToggleExpand: () => {
+              if (diffExpanded) {
+                setDiffExpanded(false)
+                setDiffHeight(diffRestoreHeightRef.current)
+              } else {
+                diffRestoreHeightRef.current = diffHeight
+                setDiffExpanded(true)
+                setDiffHeight(600)
+              }
+            },
+            onResize: height => {
+              setDiffExpanded(false)
+              setDiffHeight(height)
+            },
+            onClose: () => {
+              setWipDiff(null)
+              if (diffExpanded) {
+                setDiffExpanded(false)
+                setDiffHeight(diffRestoreHeightRef.current)
+              }
+            },
             t,
           })
           : null)
