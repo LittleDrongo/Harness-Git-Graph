@@ -710,6 +710,7 @@ window.__ModuleLoader__.load({
     /** The dashed uncommitted-changes card above the graph. */
     function WipCard({ data, open, onToggle, onDiff, groupFolders, onToggleGroup, t }) {
       const [collapsed, setCollapsed] = useState(() => new Set())
+      const [collapsedSections, setCollapsedSections] = useState(() => new Set())
       const counts = data.status.counts
       const sections = [
         { key: 'conflicted', label: t('wip.conflicted'), files: data.status.entries.filter(entry => entry.kind === 'conflicted') },
@@ -721,6 +722,13 @@ window.__ModuleLoader__.load({
       const summary = counts.total === 1 ? t('wip.oneFile') : t('wip.files', { n: counts.total })
 
       const toggleFolder = key => setCollapsed(previous => {
+        const next = new Set(previous)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+
+      const toggleSection = key => setCollapsedSections(previous => {
         const next = new Set(previous)
         if (next.has(key)) next.delete(key)
         else next.add(key)
@@ -798,13 +806,24 @@ window.__ModuleLoader__.load({
             : null),
         open
           ? h('div', { className: 'gg-wip-body' },
-            visibleSections.map(section => h('div', { className: 'gg-section', key: section.key },
-              h('div', { className: 'gg-section-title' },
-                h('span', null, section.label),
+            visibleSections.map(section => {
+              const isSectionCollapsed = collapsedSections.has(section.key)
+              return h('div', { className: 'gg-section', key: section.key },
+                h('button', {
+                  type: 'button',
+                  className: 'gg-section-title',
+                  onClick: () => toggleSection(section.key),
+                  'aria-expanded': !isSectionCollapsed,
+                },
+                h(ChevronIcon, { open: !isSectionCollapsed }),
+                h('span', { className: 'gg-section-label' }, section.label),
                 h('span', { className: 'gg-section-count' }, String(section.files.length))),
-              groupFolders
-                ? renderTree(section, buildFileTree(section.files), 0)
-                : section.files.map(entry => fileRow(section, entry, 0, true)))))
+                isSectionCollapsed
+                  ? null
+                  : groupFolders
+                    ? renderTree(section, buildFileTree(section.files), 0)
+                    : section.files.map(entry => fileRow(section, entry, 0, true)))
+            }))
           : null,
       )
     }
@@ -1574,7 +1593,8 @@ window.__ModuleLoader__.load({
 .gg-ahead { display:inline-flex; gap:8px; color:var(--dsw-alias-label-tertiary); font-size:10px; }
 .gg-ahead-toolbar { padding:0 2px; white-space:nowrap; }
 .gg-wip-body { padding:0 8px 8px; }
-.gg-section-title { display:flex; align-items:center; gap:6px; padding:6px 2px 3px; color:var(--dsw-alias-label-tertiary); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+.gg-section-title { display:flex; align-items:center; gap:5px; width:100%; padding:5px 2px 3px; border:0; border-radius:4px; background:transparent; color:var(--dsw-alias-label-tertiary); font:inherit; font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; text-align:left; cursor:pointer; }
+.gg-section-title:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .gg-section-count { margin-left:auto; font-weight:400; }
 .gg-file { display:flex; align-items:center; gap:6px; width:100%; min-width:0; padding:3px 6px; border:0; border-radius:6px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .gg-file:hover { background:var(--dsw-alias-interactive-bg-hover); }
