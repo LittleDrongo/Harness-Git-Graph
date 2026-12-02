@@ -605,6 +605,20 @@ function containedPath(root, input) {
 }
 
 /**
+ * Snapshot remote-tracking branches and tags so a fetch can report whether
+ * anything actually changed.
+ * @param {string} root - repository root.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<string | null>}
+ */
+async function readRemoteRefs(root, signal) {
+  const result = await runGit(root, [
+    'for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes', 'refs/tags',
+  ], signal)
+  return result.code === 0 ? result.stdout : null
+}
+
+/**
  * Fetch every remote and refresh the remote-tracking branches. This is the only
  * route that writes to the repository and uses the network; it never changes
  * the working tree, local branches, or `HEAD`.
@@ -617,6 +631,7 @@ async function handleFetch(url, signal) {
   if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
   const located = await locateRepository(resolve(cwd), signal)
   if (located.error !== undefined) return jsonResponse(located.error)
+  const before = await readRemoteRefs(located.root, signal)
   const result = await runGit(located.root, configured([
     'fetch', '--all', '--prune', '--no-recurse-submodules', '--quiet',
   ]), signal, FETCH_TIMEOUT_MS)
@@ -625,7 +640,9 @@ async function handleFetch(url, signal) {
   if (result.code !== 0) {
     return jsonResponse({ ok: false, code: 'fetch-failed', message: cleanError(result.stderr) || 'git fetch failed' })
   }
-  return jsonResponse({ ok: true, at: Date.now() })
+  const after = await readRemoteRefs(located.root, signal)
+  const changed = before === null || after === null ? true : before !== after
+  return jsonResponse({ ok: true, changed, at: Date.now() })
 }
 
 /**

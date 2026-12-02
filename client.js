@@ -407,6 +407,18 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Whether the Host answered the fetch request as an unknown route, which is
+     * what an older Host half without `/git-graph/fetch` does.
+     * @param {object | null | undefined} result - fetch endpoint payload.
+     * @returns {boolean}
+     */
+    function fetchRouteMissing(result) {
+      if (result === null || result === undefined) return false
+      if (result.code === 'not-found') return true
+      return result.code === 'bad-response' && /HTTP 40[45]/.test(String(result.message))
+    }
+
+    /**
      * Classify each visible commit by the refs that can reach it: `local` when
      * a local branch or HEAD reaches it, `remote` when only remote branches do,
      * and `none` for tag-only or otherwise unreferenced history.
@@ -1228,7 +1240,11 @@ window.__ModuleLoader__.load({
           if (controller.signal.aborted) return
           if (result !== null && result !== undefined && result.ok === true) {
             setFetchError(null)
-            setFetchNotice(true)
+            setFetchNotice(result.changed !== false)
+          } else if (fetchRouteMissing(result)) {
+            // An older Host without the fetch route: refresh local data silently.
+            setFetchError(null)
+            setFetchNotice(false)
           } else {
             setFetchError(result || { ok: false, message: t('emptyResponse') })
           }
