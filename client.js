@@ -91,6 +91,8 @@ window.__ModuleLoader__.load({
       'limit.reached': 'Commit limit reached',
       'truncated': 'Showing the first {n} commits',
       'refresh.failed': 'Could not refresh the repository',
+      'fetch.failed': 'Could not update the remote branches',
+      'fetch.done': 'Updated from the remotes',
       'commits.count': '{n} commits',
       'time.now': 'now',
       'time.minutes': '{n}m',
@@ -173,6 +175,8 @@ window.__ModuleLoader__.load({
       'limit.reached': 'Достигнут предел коммитов',
       'truncated': 'Показаны первые {n} коммитов',
       'refresh.failed': 'Не удалось обновить репозиторий',
+      'fetch.failed': 'Не удалось обновить удалённые ветки',
+      'fetch.done': 'Удалённые ветки обновлены',
       'commits.count': 'Коммитов: {n}',
       'time.now': 'сейчас',
       'time.minutes': '{n} мин',
@@ -255,6 +259,8 @@ window.__ModuleLoader__.load({
       'limit.reached': '已达提交上限',
       'truncated': '显示前 {n} 个提交',
       'refresh.failed': '无法刷新仓库',
+      'fetch.failed': '无法更新远程分支',
+      'fetch.done': '远程分支已更新',
       'commits.count': '{n} 个提交',
       'time.now': '刚刚',
       'time.minutes': '{n} 分钟',
@@ -1167,8 +1173,11 @@ window.__ModuleLoader__.load({
       const [branch, setBranch] = useState('')
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
+      const [fetchError, setFetchError] = useState(null)
+      const [fetchNotice, setFetchNotice] = useState(false)
       const [loading, setLoading] = useState(true)
       const [fetching, setFetching] = useState(false)
+      const [fetchingRemote, setFetchingRemote] = useState(false)
       const [spin, setSpin] = useState(false)
       const [tick, setTick] = useState(0)
       const [wipOpen, setWipOpen] = useState(true)
@@ -1179,11 +1188,19 @@ window.__ModuleLoader__.load({
       const [groupFolders, setGroupFolders] = useState(true)
       const [focusIndex, setFocusIndex] = useState(0)
       const abortRef = useRef(null)
+      const fetchAbortRef = useRef(null)
       const rootRef = useRef(null)
       const scrollRef = useRef(null)
       const lastHashRef = useRef(null)
 
       useEffect(() => {
+        if (fetchAbortRef.current !== null) {
+          fetchAbortRef.current.abort()
+          fetchAbortRef.current = null
+        }
+        setFetchingRemote(false)
+        setFetchError(null)
+        setFetchNotice(false)
         setData(null)
         setError(null)
         setLoading(true)
@@ -1197,9 +1214,46 @@ window.__ModuleLoader__.load({
 
       const refresh = useCallback(() => {
         setSpin(true)
-        setTick(value => value + 1)
-      }, [])
+        setFetchError(null)
+        setFetchNotice(false)
+        if (!cwd) {
+          setTick(value => value + 1)
+          return
+        }
+        if (fetchAbortRef.current !== null) fetchAbortRef.current.abort()
+        const controller = new AbortController()
+        fetchAbortRef.current = controller
+        setFetchingRemote(true)
+        fetchJson('fetch', { cwd }, controller.signal).then(result => {
+          if (controller.signal.aborted) return
+          if (result !== null && result !== undefined && result.ok === true) {
+            setFetchError(null)
+            setFetchNotice(true)
+          } else {
+            setFetchError(result || { ok: false, message: t('emptyResponse') })
+          }
+        }).catch(failure => {
+          if (controller.signal.aborted || (failure !== null && failure !== undefined && failure.name === 'AbortError')) return
+          setFetchError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
+        }).finally(() => {
+          if (controller.signal.aborted) return
+          if (fetchAbortRef.current === controller) fetchAbortRef.current = null
+          setFetchingRemote(false)
+          setSpin(true)
+          setTick(value => value + 1)
+        })
+      }, [cwd, t])
       const poll = useCallback(() => { setTick(value => value + 1) }, [])
+
+      useEffect(() => {
+        if (!fetchNotice) return undefined
+        const timer = setTimeout(() => setFetchNotice(false), 2500)
+        return () => clearTimeout(timer)
+      }, [fetchNotice])
+
+      useEffect(() => () => {
+        if (fetchAbortRef.current !== null) fetchAbortRef.current.abort()
+      }, [])
 
       useEffect(() => {
         if (!cwd) {
@@ -1374,8 +1428,8 @@ window.__ModuleLoader__.load({
           onClick: refresh,
           title: t('refresh'),
           'aria-label': t('refresh'),
-          disabled: fetching,
-        }, spin ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))),
+          disabled: fetching || fetchingRemote,
+        }, spin || fetchingRemote ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))),
       h('div', { className: 'gg-scroll', ref: scrollRef },
         loading && data === null
           ? h(LoadingView, { label: t('loading') })
@@ -1384,6 +1438,14 @@ window.__ModuleLoader__.load({
             : data === null
               ? h(EmptyView, { label: t('empty') })
               : h(Fragment, null,
+                fetchNotice
+                  ? h('div', { className: 'gg-fetch-note', role: 'status' }, t('fetch.done'))
+                  : null,
+                fetchError !== null
+                  ? h('div', { className: 'gg-inline-error', role: 'status' },
+                    h('span', { title: fetchError.message || '' }, t('fetch.failed')),
+                    h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
+                  : null,
                 error !== null
                   ? h('div', { className: 'gg-inline-error', role: 'status' },
                     h('span', null, t('refresh.failed')),
@@ -1532,6 +1594,7 @@ window.__ModuleLoader__.load({
 .gg-ref.is-remote { opacity:.55; }
 .gg-ref.is-remote:hover { opacity:1; }
 .gg-row[data-scope="remote"] .gg-ref.is-remote { opacity:.9; }
+.gg-fetch-note { padding:5px 10px; border-bottom:1px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-state-success-primary); font-size:11px; }
 .gg-inline-error { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--dsw-alias-border-l2); color:var(--dsw-alias-state-warn-primary); font-size:11px; }
 .gg-inline-error > span { flex:1 1 auto; min-width:0; }
 .gg-inline-error .gg-button { flex:0 0 auto; color:var(--dsw-alias-label-primary); }

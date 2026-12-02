@@ -18,6 +18,8 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 const ROUTE = '/git-graph'
 /** One git command may run this long before the request fails. */
 const GIT_TIMEOUT_MS = 20_000
+/** A remote fetch may take longer than a local read. */
+const FETCH_TIMEOUT_MS = 60_000
 /** Largest stdout/stderr buffer one git command may produce. */
 const MAX_BUFFER_BYTES = 64 * 1024 * 1024
 /** Commit fields, each terminated by a unit separator; records end with RS. */
@@ -44,6 +46,7 @@ function gitEnvironment() {
     ...process.env,
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
+    GCM_INTERACTIVE: 'Never',
     GIT_PAGER: 'cat',
     PAGER: 'cat',
   }
@@ -69,9 +72,10 @@ function text(value) {
  * @param {string} cwd - working directory for git.
  * @param {string[]} args - git arguments after the executable.
  * @param {AbortSignal | undefined} signal - cancels the child process.
+ * @param {number} [timeout] - milliseconds before the child is killed.
  * @returns {Promise<{ code: number, stdout: string, stderr: string, aborted: boolean, missing: boolean }>}
  */
-function runGit(cwd, args, signal) {
+function runGit(cwd, args, signal, timeout = GIT_TIMEOUT_MS) {
   return new Promise(resolveRun => {
     let settled = false
     const finish = outcome => {
@@ -83,7 +87,7 @@ function runGit(cwd, args, signal) {
       execFile('git', args, {
         cwd,
         env: gitEnvironment(),
-        timeout: GIT_TIMEOUT_MS,
+        timeout,
         maxBuffer: MAX_BUFFER_BYTES,
         windowsHide: true,
         encoding: 'buffer',
@@ -121,13 +125,15 @@ function configured(args) {
 }
 
 /**
- * Reduce git's stderr to the last meaningful line.
+ * Reduce git's stderr to its primary diagnostic.
  * @param {string} stderr - captured stderr.
  * @returns {string}
  */
 function cleanError(stderr) {
   const lines = String(stderr).split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const line = lines.length > 0 ? lines[lines.length - 1] : ''
+  if (lines.length === 0) return ''
+  const primary = lines.find(line => /^(fatal|error):/i.test(line))
+  const line = primary !== undefined ? primary : lines[0]
   return line.replace(/^(fatal|error|warning):\s*/i, '')
 }
 
@@ -599,6 +605,30 @@ function containedPath(root, input) {
 }
 
 /**
+ * Fetch every remote and refresh the remote-tracking branches. This is the only
+ * route that writes to the repository and uses the network; it never changes
+ * the working tree, local branches, or `HEAD`.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleFetch(url, signal) {
+  const cwd = directoryParameter(url.searchParams)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  const located = await locateRepository(resolve(cwd), signal)
+  if (located.error !== undefined) return jsonResponse(located.error)
+  const result = await runGit(located.root, configured([
+    'fetch', '--all', '--prune', '--no-recurse-submodules', '--quiet',
+  ]), signal, FETCH_TIMEOUT_MS)
+  if (result.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
+  if (result.missing) return jsonResponse({ ok: false, code: 'git-not-found', message: 'Git executable not found on PATH' })
+  if (result.code !== 0) {
+    return jsonResponse({ ok: false, code: 'fetch-failed', message: cleanError(result.stderr) || 'git fetch failed' })
+  }
+  return jsonResponse({ ok: true, at: Date.now() })
+}
+
+/**
  * The data endpoint.
  * @param {URL} url - request URL.
  * @param {AbortSignal | undefined} signal - cancels git.
@@ -850,6 +880,7 @@ async function handleRequest(request, server) {
     return jsonResponse({ ok: false, code: 'forbidden', message: 'Cross-origin request refused' }, 403)
   }
   try {
+    if (url.pathname === `${ROUTE}/fetch`) return await handleFetch(url, request.signal)
     if (url.pathname === `${ROUTE}/data`) return await handleData(url, request.signal)
     if (url.pathname === `${ROUTE}/commit`) return await handleCommit(url, request.signal)
     if (url.pathname === `${ROUTE}/commit-diff`) return await handleCommitDiff(url, request.signal)

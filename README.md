@@ -39,8 +39,10 @@ dictionary and making that locale available in DSH.
 - press `Ctrl+Shift+G` (`Cmd+Shift+G` on macOS).
 
 The existing **Open sidebar** button in the conversation header opens the
-sidebar; the plugin contributes the **Git graph** card to that sidebar, and the
-toolbar's refresh control (or `Ctrl+R` while the page has focus) reloads it.
+sidebar; the plugin contributes the **Git graph** card to that sidebar. The
+toolbar's refresh control (or `Ctrl+R` while the page has focus) fetches the
+remotes and reloads the graph; the 10-second auto-refresh only re-reads local
+data.
 
 ## What it shows
 
@@ -67,25 +69,38 @@ toolbar's refresh control (or `Ctrl+R` while the page has focus) reloads it.
   folder; a toggle switches to a flat list. The pane's top edge can be dragged.
 - **Branch filter** to restrict the graph to one local or remote branch, and
   **Load more** to extend the commit page.
-- Auto-refresh every 10 seconds while the tab is visible; the refresh button
-  forces a read.
+- **Refresh from the remotes**: the refresh button (or `Ctrl+R`) runs
+  `git fetch --all --prune` and then re-reads the repository, so new remote
+  commits, remote-tracking branches, tags, and ahead/behind counts appear
+  without pulling or merging. Auto-refresh every 10 seconds only re-reads
+  local refs. A successful fetch shows a short confirmation; a failure leaves
+  the graph in place and shows a retry banner.
 
 ## Requirements
 
 - Git on the Host `PATH`. Windows, macOS, and Linux builds work.
+- Network access and non-interactive Git credentials for the explicit fetch.
+  Without them the local graph still opens and the fetch banner reports the
+  failure.
 - The DSH Web GUI, which provides `ctx.webServer`. The Host half registers one
   same-origin route, `/git-graph/*`, under the loopback server that already
   serves the GUI.
 
 ## How it works
 
-The Host half is a small read-only Git client. Each request runs a bounded set
-of read commands (`rev-parse`, `for-each-ref`, `log`, `status --porcelain=v2`,
-`diff --numstat`, `diff`, `show`) in the session's working directory, sets
-`GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, and scrubs ambient
-`GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` so the command cannot be redirected
-to another repository. Nothing is written to the repository and no network
-operation is performed.
+The Host half is a small Git client. Read requests run a bounded set of read
+commands (`rev-parse`, `for-each-ref`, `log`, `status --porcelain=v2`,
+`diff --numstat`, `diff`, `show`) in the session's working directory, set
+`GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=Never`, and
+scrub ambient `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` so the command cannot
+be redirected to another repository. Those requests write nothing.
+
+The explicit refresh first runs `GET /git-graph/fetch`, which executes
+`git fetch --all --prune --no-recurse-submodules` with a 60-second limit. It
+updates remote-tracking refs and downloads objects and tags reachable from the
+fetched branches, but never changes the working tree, local branches, or
+`HEAD`. It is the only request that uses the network or writes under `.git`;
+the data reads themselves stay read-only.
 
 The browser half registers the `git-graph` tab type with
 `ctx.sidebarRightTabs`, its guide card, the `git.graph` shortcut, the body in
@@ -96,18 +111,21 @@ cubic merge curves. Copy is registered in the host locale namespace
 surfaces and text use `--dsw-alias-*` theme tokens; only lane colours use
 the data-visualisation palette.
 
-The route answers only `GET`/`HEAD` on the loopback Web server. It refuses a
-`Host` header that is not a spelling of the bound listener, which blocks DNS
+The route answers `GET`/`HEAD` on the loopback Web server. It refuses a `Host`
+header that is not a spelling of the bound listener, which blocks DNS
 rebinding, and refuses a `Sec-Fetch-Site: cross-site` request. It does not
 verify the GUI's authentication token, so a local process that can already
-reach the loopback port can still read repository metadata; that is the same
-local exposure as running `git` yourself, and the data is read-only. Responses
-are not cached by the browser (`Cache-Control: no-store`); the Host keeps a
-1.5-second cache to collapse near-simultaneous reads from two panes.
+reach the loopback port can read repository metadata and trigger that fetch;
+that is the same local exposure as running `git` yourself. Reads are read-only;
+the fetch updates remote-tracking refs and objects. Responses are not cached by
+the browser (`Cache-Control: no-store`); the Host keeps a 1.5-second cache to
+collapse near-simultaneous reads from two panes.
 
 ## Limitations
 
-- Read-only: no fetch, pull, push, checkout, branch, stash, or commit actions.
+- Refresh fetches remotes (`git fetch --all --prune`) but never pulls, merges,
+  rebases, checks out, pushes, creates branches, stashes, or commits.
+- Fetch does not recurse into submodules and gives up after 60 seconds.
 - Commit details list the changed files but do not render a per-commit diff
   viewer; working-tree files still open their diff.
 - A commit with more than 300 changed files lists the first 300 and reports the
