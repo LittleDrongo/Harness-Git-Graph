@@ -81,6 +81,7 @@ window.__ModuleLoader__.load({
       'diff.label': 'Diff',
       'diff.expand': 'Expand diff',
       'diff.restore': 'Restore diff size',
+      'back': 'Back',
       'detail.loading': 'Reading commit…',
       'detail.files': 'Files',
       'detail.noFiles': 'No file changes',
@@ -167,6 +168,7 @@ window.__ModuleLoader__.load({
       'diff.label': 'Дифф',
       'diff.expand': 'Развернуть дифф',
       'diff.restore': 'Вернуть размер диффа',
+      'back': 'Назад',
       'detail.loading': 'Чтение коммита…',
       'detail.files': 'Файлы',
       'detail.noFiles': 'Файлы не изменены',
@@ -253,6 +255,7 @@ window.__ModuleLoader__.load({
       'diff.label': '差异',
       'diff.expand': '展开差异',
       'diff.restore': '还原差异大小',
+      'back': '返回',
       'detail.loading': '正在读取提交…',
       'detail.files': '文件',
       'detail.noFiles': '没有文件更改',
@@ -342,6 +345,12 @@ window.__ModuleLoader__.load({
           strokeLinecap: 'round',
           strokeLinejoin: 'round',
         }),
+      )
+    }
+
+    function BackIcon() {
+      return h('svg', { viewBox: '0 0 16 16', width: 14, height: 14, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M10 3L5 8l5 5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }),
       )
     }
 
@@ -991,7 +1000,7 @@ window.__ModuleLoader__.load({
      * Bottom pane for one commit: metadata, message, and the changed files
      * grouped by folder (or as a flat list). The graph above stays visible.
      */
-    function CommitDetailPane({ cwd, hash, height, onResize, onClose, groupFolders, onToggleGroup, t }) {
+    function CommitDetailPane({ cwd, hash, height, onResize, onClose, onFileDiff, groupFolders, onToggleGroup, t }) {
       const [commit, setCommit] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState(null)
@@ -1030,11 +1039,13 @@ window.__ModuleLoader__.load({
         else next.add(path)
         return next
       })
-      const fileRow = (file, depth, fullPath) => h('div', {
+      const fileRow = (file, depth, fullPath) => h('button', {
         key: `f:${file.path}`,
+        type: 'button',
         className: 'gg-detail-file',
         style: { paddingLeft: 8 + depth * 14 },
         title: file.origPath ? `${file.origPath} → ${file.path}` : file.path,
+        onClick: () => onFileDiff(file),
       },
       h('span', { className: `gg-badge is-${commitFileKind(file.status)}` }, file.status || 'M'),
       h('span', { className: 'gg-detail-file-path' }, fullPath ? file.path : file.name || file.path),
@@ -1130,6 +1141,82 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'gg-detail-note' }, t('detail.showingFiles', { shown: files.length, total: commit.filesTotal }))
                   : null,
                 commit.filesError ? h('div', { className: 'gg-detail-note' }, t('detail.filesError', { message: commit.filesError })) : null)))
+    }
+
+    /**
+     * Bottom pane for one file of a commit: its patch against the first parent.
+     * The commit details stay one click away through the back button.
+     */
+    function CommitDiffPane({ cwd, hash, file, height, onResize, onBack, onClose, t }) {
+      const [payload, setPayload] = useState(null)
+      const [loading, setLoading] = useState(true)
+      const [error, setError] = useState(null)
+      const [tick, setTick] = useState(0)
+
+      useEffect(() => {
+        const controller = new AbortController()
+        let alive = true
+        setLoading(true)
+        setPayload(null)
+        setError(null)
+        fetchJson('commit-diff', { cwd, hash, path: file.path }, controller.signal).then(result => {
+          if (!alive) return
+          if (result !== null && result !== undefined && result.ok === true) setPayload(result)
+          else setError(result || { ok: false, message: t('emptyResponse') })
+        }).catch(failure => {
+          if (!alive || (failure !== null && failure !== undefined && failure.name === 'AbortError')) return
+          setError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
+        }).finally(() => {
+          if (alive) setLoading(false)
+        })
+        return () => {
+          alive = false
+          controller.abort()
+        }
+      }, [cwd, hash, file.path, tick])
+
+      const pathTitle = file.origPath ? `${file.origPath} → ${file.path}` : file.path
+
+      return h('section', { className: 'gg-detail', style: { height } },
+        h('div', {
+          className: 'gg-detail-grip',
+          onPointerDown: event => beginPaneResize(event, height, onResize),
+          role: 'separator',
+          'aria-orientation': 'horizontal',
+          'aria-label': t('diff.label'),
+        }),
+        h('div', { className: 'gg-detail-head' },
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: onBack,
+            title: t('back'),
+            'aria-label': t('back'),
+          }, h(BackIcon)),
+          h('span', { className: 'gg-hash' }, shortHash(hash)),
+          h('span', { className: 'gg-detail-subject', title: pathTitle }, file.path),
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: () => setTick(value => value + 1),
+            title: t('refresh'),
+            'aria-label': t('refresh'),
+            disabled: loading,
+          }, loading ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon)),
+          h('button', {
+            type: 'button',
+            className: 'gg-icon-button',
+            onClick: onClose,
+            title: t('detail.close'),
+            'aria-label': t('detail.close'),
+          }, h(CloseIcon))),
+        loading
+          ? h(LoadingView, { label: t('diff.loading') })
+          : error !== null
+            ? h(ErrorView, { error, t, title: t('error.diff'), onRetry: () => setTick(value => value + 1) })
+            : payload === null
+              ? h(EmptyView, { label: t('diff.empty') })
+              : h('div', { className: 'gg-detail-diff' }, h(DiffView, { payload, t })))
     }
 
     /**
@@ -1242,6 +1329,7 @@ window.__ModuleLoader__.load({
       const [wipGroupFolders, setWipGroupFolders] = useState(false)
       const [wipDiff, setWipDiff] = useState(null)
       const [selectedCommit, setSelectedCommit] = useState(null)
+      const [commitDiff, setCommitDiff] = useState(null)
       const [detailHeight, setDetailHeight] = useState(340)
       const [diffHeight, setDiffHeight] = useState(340)
       const [diffExpanded, setDiffExpanded] = useState(false)
@@ -1269,6 +1357,7 @@ window.__ModuleLoader__.load({
         setLimit(INITIAL_LIMIT)
         setWipDiff(null)
         setSelectedCommit(null)
+        setCommitDiff(null)
         setDiffExpanded(false)
         setDiffHeight(340)
         setFocusIndex(0)
@@ -1382,6 +1471,7 @@ window.__ModuleLoader__.load({
           event.preventDefault()
           event.stopPropagation()
           setSelectedCommit(null)
+          setCommitDiff(null)
           setWipDiff(null)
         }
         document.addEventListener('keydown', onKeyDown, true)
@@ -1526,6 +1616,7 @@ window.__ModuleLoader__.load({
                     onDiff: (file, section) => {
                       lastHashRef.current = null
                       setSelectedCommit(null)
+                      setCommitDiff(null)
                       setWipDiff({ file, section })
                     },
                     groupFolders: wipGroupFolders,
@@ -1550,6 +1641,7 @@ window.__ModuleLoader__.load({
                       onFocus: setFocusIndex,
                       onOpen: commit => {
                         setWipDiff(null)
+                        setCommitDiff(null)
                         setSelectedCommit(current => (current === commit.hash ? null : commit.hash))
                       },
                       t,
@@ -1566,17 +1658,36 @@ window.__ModuleLoader__.load({
                     }, atLimit ? t('limit.reached') : fetching ? t('loading') : t('more')))
                   : null)),
       selectedCommit !== null
-        ? h(CommitDetailPane, {
-          key: selectedCommit,
-          cwd,
-          hash: selectedCommit,
-          height: detailHeight,
-          onResize: setDetailHeight,
-          onClose: () => setSelectedCommit(null),
-          groupFolders,
-          onToggleGroup: () => setGroupFolders(value => !value),
-          t,
-        })
+        ? commitDiff !== null
+          ? h(CommitDiffPane, {
+            key: `${selectedCommit}:${commitDiff.path}`,
+            cwd,
+            hash: selectedCommit,
+            file: commitDiff,
+            height: detailHeight,
+            onResize: setDetailHeight,
+            onBack: () => setCommitDiff(null),
+            onClose: () => {
+              setCommitDiff(null)
+              setSelectedCommit(null)
+            },
+            t,
+          })
+          : h(CommitDetailPane, {
+            key: selectedCommit,
+            cwd,
+            hash: selectedCommit,
+            height: detailHeight,
+            onResize: setDetailHeight,
+            onClose: () => {
+              setCommitDiff(null)
+              setSelectedCommit(null)
+            },
+            onFileDiff: file => setCommitDiff(file),
+            groupFolders,
+            onToggleGroup: () => setGroupFolders(value => !value),
+            t,
+          })
         : wipDiff !== null
           ? h(WipDiffPane, {
             key: `${wipDiff.section}:${wipDiff.file.path}`,
@@ -1722,7 +1833,8 @@ window.__ModuleLoader__.load({
 .gg-detail-files { flex:1 1 auto; min-height:0; overflow:auto; padding:2px 0 4px; border-top:1px solid var(--dsw-alias-border-l1); }
 .gg-detail-files-head { display:flex; align-items:center; gap:6px; box-sizing:border-box; padding:2px 8px; color:var(--dsw-alias-label-tertiary); font-size:10px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
 .gg-detail-files-head .gg-count { margin-left:auto; padding:0; text-transform:none; letter-spacing:0; font-weight:400; }
-.gg-detail-file { display:flex; align-items:center; gap:6px; box-sizing:border-box; width:100%; padding:2px 8px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:default; }
+.gg-detail-file { display:flex; align-items:center; gap:6px; box-sizing:border-box; width:100%; padding:2px 8px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.gg-detail-file:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .gg-detail-file-path { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gg-detail-folder { display:flex; align-items:center; gap:4px; box-sizing:border-box; width:100%; padding:2px 8px; border:0; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; text-align:left; cursor:pointer; }
 .gg-detail-folder:hover { background:var(--dsw-alias-interactive-bg-hover); }

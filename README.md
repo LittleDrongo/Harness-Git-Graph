@@ -68,7 +68,9 @@ data.
 - **Commit details**: click a row to open a resizable pane below the graph
   while the graph stays visible. It shows the author, date, parents, message,
   and the changed files with status and line counts. Files are grouped by
-  folder; a toggle switches to a flat list. The pane's top edge can be dragged.
+  folder; a toggle switches to a flat list. Click a changed file to open its
+  diff in the same bottom section, with a back button to the commit details;
+  the pane's top edge can be dragged.
 - **Branch filter** to restrict the graph to one local or remote branch, and
   **Load more** to extend the commit page.
 - **Refresh from the remotes**: the refresh button (or `Ctrl+R`) runs
@@ -128,8 +130,6 @@ collapse near-simultaneous reads from two panes.
 - Refresh fetches remotes (`git fetch --all --prune`) but never pulls, merges,
   rebases, checks out, pushes, creates branches, stashes, or commits.
 - Fetch does not recurse into submodules and gives up after 60 seconds.
-- Commit details list the changed files but do not render a per-commit diff
-  viewer; working-tree files still open their diff.
 - A commit with more than 300 changed files lists the first 300 and reports the
   total.
 - A page holds at most 2000 commits; a single response defaults to 300.
