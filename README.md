@@ -59,8 +59,9 @@ data.
 - **Uncommitted changes** in a collapsible card above the graph: staged,
   unstaged, untracked, and conflicted files, each with its status letter and,
   for tracked files, line counts. Each section header collapses its file list.
-  The folder/list toggle in the card header groups each section by folder or
-  shows it flat. Click a file to open its diff in the same resizable bottom
+  Each section is grouped into the same compact folder tree as commit details,
+  with per-folder counts; the folder/list toggle in the card header switches it
+  to a flat list. Click a file to open its diff in the same resizable bottom
   pane as commit details, while the graph stays visible (untracked files open
   as an added file). Drag the pane's top edge or use its expand button; the
   close button dismisses it. The card is omitted while the working tree is

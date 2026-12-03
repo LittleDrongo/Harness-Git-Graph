@@ -1326,7 +1326,7 @@ window.__ModuleLoader__.load({
       const [spin, setSpin] = useState(false)
       const [tick, setTick] = useState(0)
       const [wipOpen, setWipOpen] = useState(true)
-      const [wipGroupFolders, setWipGroupFolders] = useState(false)
+      const [wipGroupFolders, setWipGroupFolders] = useState(true)
       const [wipDiff, setWipDiff] = useState(null)
       const [selectedCommit, setSelectedCommit] = useState(null)
       const [commitDiff, setCommitDiff] = useState(null)
