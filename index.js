@@ -1,18 +1,19 @@
 /**
  * Git graph — Host half.
  *
- * Serves read-only repository data (branches, the commit log with parents, and
- * the working tree status) to the browser half over one same-origin route on
- * `ctx.webServer`. Nothing is written to the repository: every command is a
- * read (`rev-parse`, `for-each-ref`, `log`, `status`, `diff`, `show`) and runs
- * with optional locks disabled.
+ * Serves read-only repository data (the repositories under the session folder,
+ * branches, the commit log with parents, and the working tree status) to the
+ * browser half over one same-origin route on `ctx.webServer`. Nothing is
+ * written to the repository: every command is a read (`rev-parse`,
+ * `for-each-ref`, `log`, `status`, `diff`, `show`) and runs with optional locks
+ * disabled.
  *
  * The command set and the "uncommitted changes" row follow the behaviour of
  * mhutchie/vscode-git-graph (MIT); the implementation here is original.
  */
 import { execFile } from 'node:child_process'
 import { promises as fsp } from 'node:fs'
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /** Route prefix owned by this plugin. */
 const ROUTE = '/git-graph'
@@ -32,6 +33,18 @@ const REF_FORMAT = '%(refname)%00%(objectname)%00%(*objectname)%00%(refname:shor
 const CACHE_TTL_MS = 1_500
 /** At most this many repository responses stay cached. */
 const CACHE_LIMIT = 24
+/** Repositories are discovered this deep below the session folder. */
+const REPO_SCAN_DEPTH = 3
+/** At most this many directories one discovery request visits. */
+const REPO_SCAN_LIMIT = 400
+/** At most this many repositories one discovery request reports. */
+const REPO_LIMIT = 64
+/** Directory names never searched for repositories. */
+const REPO_SCAN_SKIP = new Set([
+  'node_modules', '.git', '.hg', '.svn', '.idea', '.vscode', '.venv',
+  'venv', '__pycache__', '.cache', '.next', '.nuxt', 'dist', 'build',
+  'out', 'target', 'vendor', 'coverage',
+])
 
 /** Short-lived response cache keyed by the request parameters. */
 const cache = new Map()
@@ -447,6 +460,103 @@ async function locateRepository(cwd, signal) {
 }
 
 /**
+ * Whether a directory holds a Git working tree (a `.git` directory) or a
+ * gitfile (a submodule or linked worktree).
+ * @param {string} dir - absolute directory.
+ * @returns {Promise<boolean>}
+ */
+async function hasGitEntry(dir) {
+  try {
+    const entry = await fsp.stat(join(dir, '.git'))
+    return entry.isDirectory() || entry.isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Describe the repositories a session folder can show: the repository that
+ * contains it, plus the repositories in its subtree. The scan is bounded by
+ * depth, visited directories, and reported repositories, never descends into a
+ * repository it already found, and skips dependency and build directories.
+ * @param {string} cwdInput - the Session's working directory.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<object>}
+ */
+async function discoverRepositories(cwdInput, signal) {
+  const cwd = resolve(cwdInput)
+  const key = `repos:${cwd}`
+  const cached = cache.get(key)
+  if (cached !== undefined && Date.now() - cached.time < CACHE_TTL_MS) return cached.value
+
+  const located = await locateRepository(cwd, signal)
+  if (located.error !== undefined && located.error.code !== 'not-a-repo') return located.error
+  const containing = located.error === undefined ? located.root : null
+
+  const roots = []
+  const seen = new Set()
+  const add = root => {
+    if (roots.length >= REPO_LIMIT) return
+    const absolute = resolve(root)
+    const identity = process.platform === 'win32' ? absolute.toLowerCase() : absolute
+    if (seen.has(identity)) return
+    seen.add(identity)
+    roots.push(absolute)
+  }
+  if (containing !== null) add(containing)
+
+  const queue = [{ dir: cwd, depth: 0 }]
+  let visited = 0
+  while (queue.length > 0 && visited < REPO_SCAN_LIMIT && roots.length < REPO_LIMIT) {
+    const current = queue.shift()
+    if (current.depth > 0) {
+      if (await hasGitEntry(current.dir)) {
+        add(current.dir)
+        continue
+      }
+    }
+    if (current.depth >= REPO_SCAN_DEPTH) continue
+    let entries
+    try {
+      entries = await fsp.readdir(current.dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    visited += 1
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || REPO_SCAN_SKIP.has(entry.name.toLowerCase())) continue
+      queue.push({ dir: join(current.dir, entry.name), depth: current.depth + 1 })
+    }
+  }
+
+  const repos = roots.map(root => {
+    const rel = relative(cwd, root).replace(/\\/g, '/')
+    const inside = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+    const name = basename(root) || root
+    return { root, name, rel, label: inside ? rel : name }
+  })
+  repos.sort((left, right) => {
+    if (left.root === containing) return -1
+    if (right.root === containing) return 1
+    return left.label.localeCompare(right.label, undefined, { numeric: true })
+  })
+  const value = {
+    ok: true,
+    cwd,
+    root: containing,
+    repos,
+    default: containing !== null ? containing : repos.length > 0 ? repos[0].root : null,
+  }
+
+  cache.set(key, { time: Date.now(), value })
+  if (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next()
+    if (!oldest.done) cache.delete(oldest.value)
+  }
+  return value
+}
+
+/**
  * Collect the whole repository snapshot served to the browser.
  * @param {string} cwdInput - the Session's working directory.
  * @param {{ limit: number, branch: string | null, fresh: boolean }} options - request options.
@@ -643,6 +753,18 @@ async function handleFetch(url, signal) {
   const after = await readRemoteRefs(located.root, signal)
   const changed = before === null || after === null ? true : before !== after
   return jsonResponse({ ok: true, changed, at: Date.now() })
+}
+
+/**
+ * The repository-list endpoint: which repositories the session folder exposes.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleRepos(url, signal) {
+  const cwd = directoryParameter(url.searchParams)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  return jsonResponse(await discoverRepositories(resolve(cwd), signal))
 }
 
 /**
@@ -898,6 +1020,7 @@ async function handleRequest(request, server) {
   }
   try {
     if (url.pathname === `${ROUTE}/fetch`) return await handleFetch(url, request.signal)
+    if (url.pathname === `${ROUTE}/repos`) return await handleRepos(url, request.signal)
     if (url.pathname === `${ROUTE}/data`) return await handleData(url, request.signal)
     if (url.pathname === `${ROUTE}/commit`) return await handleCommit(url, request.signal)
     if (url.pathname === `${ROUTE}/commit-diff`) return await handleCommitDiff(url, request.signal)

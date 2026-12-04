@@ -52,7 +52,7 @@ window.__ModuleLoader__.load({
       'noWorkspace': 'This session has no working directory.',
       'noWorkspaceHint': 'Open a workspace folder, then reopen this tab.',
       'notRepo': 'Not a Git repository',
-      'notRepoHint': 'Run git init in this folder, or open a folder inside a repository.',
+      'notRepoHint': 'Run git init in this folder, or open a folder inside a repository or one that contains repositories.',
       'gitMissing': 'Git was not found on PATH',
       'gitMissingHint': 'Install Git and restart the harness.',
       'empty': 'No commits yet',
@@ -139,7 +139,7 @@ window.__ModuleLoader__.load({
       'noWorkspace': 'У этой сессии нет рабочей папки.',
       'noWorkspaceHint': 'Откройте папку проекта и снова откройте эту вкладку.',
       'notRepo': 'Это не репозиторий Git',
-      'notRepoHint': 'Выполните git init в этой папке или откройте папку внутри репозитория.',
+      'notRepoHint': 'Выполните git init в этой папке или откройте папку внутри репозитория либо папку с репозиториями.',
       'gitMissing': 'Git не найден в PATH',
       'gitMissingHint': 'Установите Git и перезапустите DSH.',
       'empty': 'Коммитов пока нет',
@@ -226,7 +226,7 @@ window.__ModuleLoader__.load({
       'noWorkspace': '此会话没有工作目录。',
       'noWorkspaceHint': '打开工作区文件夹后重新打开此标签页。',
       'notRepo': '不是 Git 仓库',
-      'notRepoHint': '在此文件夹运行 git init，或打开仓库内的文件夹。',
+      'notRepoHint': '在此文件夹运行 git init，或打开仓库内的文件夹，或包含仓库的文件夹。',
       'gitMissing': '未在 PATH 中找到 Git',
       'gitMissingHint': '安装 Git 后重启 DSH。',
       'empty': '还没有提交',
@@ -435,12 +435,12 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Whether the Host answered the fetch request as an unknown route, which is
-     * what an older Host half without `/git-graph/fetch` does.
-     * @param {object | null | undefined} result - fetch endpoint payload.
+     * Whether the Host answered a request as an unknown route, which is what an
+     * older Host half without the endpoint does.
+     * @param {object | null | undefined} result - endpoint payload.
      * @returns {boolean}
      */
-    function fetchRouteMissing(result) {
+    function routeMissing(result) {
       if (result === null || result === undefined) return false
       if (result.code === 'not-found') return true
       return result.code === 'bad-response' && /HTTP 40[45]/.test(String(result.message))
@@ -1334,6 +1334,11 @@ window.__ModuleLoader__.load({
       const [diffHeight, setDiffHeight] = useState(340)
       const [diffExpanded, setDiffExpanded] = useState(false)
       const [groupFolders, setGroupFolders] = useState(true)
+      // Repositories visible from the session folder; null while discovery runs.
+      const [repos, setRepos] = useState(null)
+      const [reposError, setReposError] = useState(null)
+      const [repoRoot, setRepoRoot] = useState('')
+      const [reposTick, setReposTick] = useState(0)
       const [focusIndex, setFocusIndex] = useState(0)
       const abortRef = useRef(null)
       const fetchAbortRef = useRef(null)
@@ -1358,6 +1363,9 @@ window.__ModuleLoader__.load({
         setWipDiff(null)
         setSelectedCommit(null)
         setCommitDiff(null)
+        setRepos(null)
+        setReposError(null)
+        setRepoRoot('')
         setDiffExpanded(false)
         setDiffHeight(340)
         setFocusIndex(0)
@@ -1368,7 +1376,8 @@ window.__ModuleLoader__.load({
         setSpin(true)
         setFetchError(null)
         setFetchNotice(false)
-        if (!cwd) {
+        setReposTick(value => value + 1)
+        if (!cwd || repoRoot === '') {
           setTick(value => value + 1)
           return
         }
@@ -1376,12 +1385,12 @@ window.__ModuleLoader__.load({
         const controller = new AbortController()
         fetchAbortRef.current = controller
         setFetchingRemote(true)
-        fetchJson('fetch', { cwd }, controller.signal).then(result => {
+        fetchJson('fetch', { cwd: repoRoot }, controller.signal).then(result => {
           if (controller.signal.aborted) return
           if (result !== null && result !== undefined && result.ok === true) {
             setFetchError(null)
             setFetchNotice(result.changed !== false)
-          } else if (fetchRouteMissing(result)) {
+          } else if (routeMissing(result)) {
             // An older Host without the fetch route: refresh local data silently.
             setFetchError(null)
             setFetchNotice(false)
@@ -1398,7 +1407,7 @@ window.__ModuleLoader__.load({
           setSpin(true)
           setTick(value => value + 1)
         })
-      }, [cwd, t])
+      }, [cwd, repoRoot, t])
       const poll = useCallback(() => { setTick(value => value + 1) }, [])
 
       useEffect(() => {
@@ -1411,18 +1420,69 @@ window.__ModuleLoader__.load({
         if (fetchAbortRef.current !== null) fetchAbortRef.current.abort()
       }, [])
 
+      // Discover which repositories the session folder exposes. A Host half
+      // without the repos route is treated as a single-repository folder.
       useEffect(() => {
-        if (!cwd) {
-          setLoading(false)
-          return undefined
+        if (!cwd) return undefined
+        const controller = new AbortController()
+        let alive = true
+        fetchJson('repos', { cwd }, controller.signal).then(payload => {
+          if (!alive) return
+          if (payload !== null && payload !== undefined && payload.ok === true && Array.isArray(payload.repos)) {
+            const list = payload.repos.filter(repo => repo !== null && repo !== undefined && typeof repo.root === 'string' && repo.root !== '')
+            setRepos(list)
+            setReposError(null)
+            setRepoRoot(current => {
+              if (list.some(repo => repo.root === current)) return current
+              if (typeof payload.default === 'string' && list.some(repo => repo.root === payload.default)) return payload.default
+              return list.length > 0 ? list[0].root : ''
+            })
+            return
+          }
+          if (routeMissing(payload)) {
+            const name = cwd.split(/[\\/]/).filter(part => part !== '').pop() || cwd
+            setRepos([{ root: cwd, name, rel: '', label: name }])
+            setReposError(null)
+            setRepoRoot(cwd)
+            return
+          }
+          setRepos([])
+          setReposError(payload || { ok: false, message: t('emptyResponse') })
+        }).catch(failure => {
+          if (!alive || (failure !== null && failure !== undefined && failure.name === 'AbortError')) return
+          setRepos([])
+          setReposError({ ok: false, code: 'network', message: failure instanceof Error ? failure.message : String(failure) })
+        })
+        return () => {
+          alive = false
+          controller.abort()
         }
+      }, [cwd, reposTick])
+
+      // A different repository starts from a clean view.
+      useEffect(() => {
+        if (repoRoot === '') return
+        setData(null)
+        setError(null)
+        setLoading(true)
+        setBranch('')
+        setLimit(INITIAL_LIMIT)
+        setSelectedCommit(null)
+        setCommitDiff(null)
+        setWipDiff(null)
+        setFocusIndex(0)
+        lastHashRef.current = null
+      }, [repoRoot])
+
+      useEffect(() => {
+        if (!cwd || repoRoot === '') return undefined
         if (abortRef.current !== null) abortRef.current.abort()
         const controller = new AbortController()
         abortRef.current = controller
         let alive = true
         setFetching(true)
         fetchJson('data', {
-          cwd,
+          cwd: repoRoot,
           limit,
           branch: branch === '' ? undefined : branch,
           fresh: '1',
@@ -1448,7 +1508,7 @@ window.__ModuleLoader__.load({
           alive = false
           controller.abort()
         }
-      }, [cwd, limit, branch, tick])
+      }, [repoRoot, limit, branch, tick])
 
       useEffect(() => {
         if (!cwd || tab.visible !== true) return undefined
@@ -1539,6 +1599,26 @@ window.__ModuleLoader__.load({
       const heads = data === null ? [] : data.refs.heads
       const remotes = data === null ? [] : data.refs.remotes
       const atLimit = limit >= MAX_LIMIT
+      const repoName = data !== null
+        ? data.repo.name
+        : repos !== null && repos.length === 1
+          ? repos[0].label || repos[0].name
+          : repos !== null && repos.length === 0 ? t('repo.label') : t('loading')
+      // What replaces the graph while discovery, loading, or an error is in
+      // effect; null shows the changes card, the commits, and the footer.
+      const placeholder = repos === null
+        ? h(LoadingView, { label: t('loading') })
+        : repos.length === 0
+          ? h(ErrorView, {
+            error: reposError !== null ? reposError : { ok: false, code: 'not-a-repo', message: t('notRepoHint') },
+            t,
+            onRetry: () => setReposTick(value => value + 1),
+          })
+          : loading && data === null
+            ? h(LoadingView, { label: t('loading') })
+            : data === null && error !== null
+              ? h(ErrorView, { error, t, onRetry: refresh })
+              : data === null ? h(EmptyView, { label: t('empty') }) : null
 
       // The graph stays mounted while a detail pane is open, so closing the
       // pane restores the list's scroll and focus instead of re-reading it.
@@ -1547,9 +1627,21 @@ window.__ModuleLoader__.load({
         ref: rootRef,
       },
       h('div', { className: 'gg-toolbar' },
-        h('span', { className: 'gg-repo', title: data === null ? '' : data.repo.root },
-          h(BranchIcon, { size: 14 }),
-          h('span', { className: 'gg-repo-name' }, data !== null ? data.repo.name : loading ? t('loading') : t('repo.label'))),
+        repos !== null && repos.length > 1
+          ? h('select', {
+            className: 'gg-select gg-repo-select',
+            value: repoRoot,
+            title: t('repo.label'),
+            'aria-label': t('repo.label'),
+            onChange: event => setRepoRoot(event.target.value),
+          }, repos.map(repo => h('option', {
+            key: repo.root,
+            value: repo.root,
+            title: repo.root,
+          }, repo.label || repo.name || repo.root)))
+          : h('span', { className: 'gg-repo', title: repoRoot },
+            h(BranchIcon, { size: 14 }),
+            h('span', { className: 'gg-repo-name' }, repoName)),
         head !== null && head.branch !== null
           ? h('span', { className: 'gg-branch', title: head.branch }, head.branch)
           : head !== null && head.detached
@@ -1588,80 +1680,76 @@ window.__ModuleLoader__.load({
           disabled: fetching || fetchingRemote,
         }, spin || fetchingRemote ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))),
       h('div', { className: 'gg-scroll', ref: scrollRef },
-        loading && data === null
-          ? h(LoadingView, { label: t('loading') })
-          : data === null && error !== null
-            ? h(ErrorView, { error, t, onRetry: refresh })
-            : data === null
-              ? h(EmptyView, { label: t('empty') })
-              : h(Fragment, null,
-                fetchNotice
-                  ? h('div', { className: 'gg-fetch-note', role: 'status' }, t('fetch.done'))
-                  : null,
-                fetchError !== null
-                  ? h('div', { className: 'gg-inline-error', role: 'status' },
-                    h('span', { title: fetchError.message || '' }, t('fetch.failed')),
-                    h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
-                  : null,
-                error !== null
-                  ? h('div', { className: 'gg-inline-error', role: 'status' },
-                    h('span', null, t('refresh.failed')),
-                    h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
-                  : null,
-                data.status.counts.total > 0
-                  ? h(WipCard, {
-                    data,
-                    open: wipOpen,
-                    onToggle: () => setWipOpen(value => !value),
-                    onDiff: (file, section) => {
-                      lastHashRef.current = null
-                      setSelectedCommit(null)
-                      setCommitDiff(null)
-                      setWipDiff({ file, section })
-                    },
-                    groupFolders: wipGroupFolders,
-                    onToggleGroup: () => setWipGroupFolders(value => !value),
-                    t,
-                  })
-                  : null,
-                data.commits.length === 0
-                  ? h(EmptyView, { label: branch === '' ? t('empty') : t('empty.filtered') })
-                  : h('div', { className: 'gg-rows', onKeyDown: onRowsKeyDown },
-                    layout.rows.map((row, index) => h(CommitRow, {
-                      key: row.commit.hash,
-                      row,
-                      index,
-                      laneWidth,
-                      graphWidth,
-                      selected: selectedCommit === row.commit.hash,
-                      scope: scopes.get(row.commit.hash) || 'local',
-                      scopes,
-                      positions: layout.positions,
-                      tabIndex: index === focusIndex ? 0 : -1,
-                      onFocus: setFocusIndex,
-                      onOpen: commit => {
-                        setWipDiff(null)
-                        setCommitDiff(null)
-                        setSelectedCommit(current => (current === commit.hash ? null : commit.hash))
-                      },
-                      t,
-                    }))),
-                h('div', { className: 'gg-count' },
-                  data.truncated ? t('truncated', { n: data.limit }) : t('commits.count', { n: data.commits.length })),
-                data.truncated
-                  ? h('div', { className: 'gg-footer' },
-                    h('button', {
-                      type: 'button',
-                      className: 'gg-button',
-                      disabled: fetching || atLimit,
-                      onClick: () => setLimit(value => Math.min(MAX_LIMIT, value + LIMIT_STEP)),
-                    }, atLimit ? t('limit.reached') : fetching ? t('loading') : t('more')))
-                  : null)),
+        placeholder !== null
+          ? placeholder
+          : h(Fragment, null,
+            fetchNotice
+              ? h('div', { className: 'gg-fetch-note', role: 'status' }, t('fetch.done'))
+              : null,
+            fetchError !== null
+              ? h('div', { className: 'gg-inline-error', role: 'status' },
+                h('span', { title: fetchError.message || '' }, t('fetch.failed')),
+                h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
+              : null,
+            error !== null
+              ? h('div', { className: 'gg-inline-error', role: 'status' },
+                h('span', null, t('refresh.failed')),
+                h('button', { type: 'button', className: 'gg-button', onClick: refresh }, t('error.retry')))
+              : null,
+            data.status.counts.total > 0
+              ? h(WipCard, {
+                data,
+                open: wipOpen,
+                onToggle: () => setWipOpen(value => !value),
+                onDiff: (file, section) => {
+                  lastHashRef.current = null
+                  setSelectedCommit(null)
+                  setCommitDiff(null)
+                  setWipDiff({ file, section })
+                },
+                groupFolders: wipGroupFolders,
+                onToggleGroup: () => setWipGroupFolders(value => !value),
+                t,
+              })
+              : null,
+            data.commits.length === 0
+              ? h(EmptyView, { label: branch === '' ? t('empty') : t('empty.filtered') })
+              : h('div', { className: 'gg-rows', onKeyDown: onRowsKeyDown },
+                layout.rows.map((row, index) => h(CommitRow, {
+                  key: row.commit.hash,
+                  row,
+                  index,
+                  laneWidth,
+                  graphWidth,
+                  selected: selectedCommit === row.commit.hash,
+                  scope: scopes.get(row.commit.hash) || 'local',
+                  scopes,
+                  positions: layout.positions,
+                  tabIndex: index === focusIndex ? 0 : -1,
+                  onFocus: setFocusIndex,
+                  onOpen: commit => {
+                    setWipDiff(null)
+                    setCommitDiff(null)
+                    setSelectedCommit(current => (current === commit.hash ? null : commit.hash))
+                  },
+                  t,
+                }))),
+            h('div', { className: 'gg-count' },
+              data.truncated ? t('truncated', { n: data.limit }) : t('commits.count', { n: data.commits.length })),
+            data.truncated
+              ? h('div', { className: 'gg-footer' },
+                h('button', {
+                  type: 'button',
+                  className: 'gg-button',
+                  disabled: fetching || atLimit,
+                  onClick: () => setLimit(value => Math.min(MAX_LIMIT, value + LIMIT_STEP)),
+                }, atLimit ? t('limit.reached') : fetching ? t('loading') : t('more')))
+              : null)),
       selectedCommit !== null
         ? commitDiff !== null
           ? h(CommitDiffPane, {
             key: `${selectedCommit}:${commitDiff.path}`,
-            cwd,
+            cwd: repoRoot,
             hash: selectedCommit,
             file: commitDiff,
             height: detailHeight,
@@ -1675,7 +1763,7 @@ window.__ModuleLoader__.load({
           })
           : h(CommitDetailPane, {
             key: selectedCommit,
-            cwd,
+            cwd: repoRoot,
             hash: selectedCommit,
             height: detailHeight,
             onResize: setDetailHeight,
@@ -1691,7 +1779,7 @@ window.__ModuleLoader__.load({
         : wipDiff !== null
           ? h(WipDiffPane, {
             key: `${wipDiff.section}:${wipDiff.file.path}`,
-            cwd,
+            cwd: repoRoot,
             file: wipDiff.file,
             section: wipDiff.section,
             height: diffHeight,
@@ -1741,6 +1829,7 @@ window.__ModuleLoader__.load({
 .gg-branch { display:inline-flex; align-items:center; max-width:160px; padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gg-toolbar-spacer { flex:1 1 auto; }
 .gg-select { max-width:150px; height:24px; border-radius:6px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:11px; padding:0 4px; }
+.gg-repo-select { max-width:200px; font-weight:600; }
 .gg-icon-button { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .gg-icon-button:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .gg-icon-button:disabled { opacity:.6; cursor:default; }
