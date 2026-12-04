@@ -375,6 +375,17 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** A repository: a folder carrying a branch mark. */
+    function RepoIcon({ size = 14 }) {
+      return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M2 4.6A1.6 1.6 0 0 1 3.6 3h2.3l1.2 1.3h4.3A1.6 1.6 0 0 1 13 5.9v5.5A1.6 1.6 0 0 1 11.4 13H3.6A1.6 1.6 0 0 1 2 11.4V4.6Z', stroke: 'currentColor', strokeWidth: 1.2, strokeLinejoin: 'round' }),
+        h('path', { d: 'M5.7 6.9v3.2', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }),
+        h('path', { d: 'M5.7 8.9c1.3 0 2-.7 2.5-1.9', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }),
+        h('circle', { cx: 5.7, cy: 6.6, r: 0.95, fill: 'currentColor' }),
+        h('circle', { cx: 8.5, cy: 6.6, r: 0.95, fill: 'currentColor' }),
+      )
+    }
+
     function ListIcon({ size = 14 }) {
       return h('svg', { viewBox: '0 0 16 16', width: size, height: size, fill: 'none', 'aria-hidden': true },
         h('path', { d: 'M3 4h10M3 8h10M3 12h10', stroke: 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' }),
@@ -1672,12 +1683,19 @@ window.__ModuleLoader__.load({
         repos.map(repo => {
           const summary = summaryByRoot.get(repo.root)
           const changes = summary !== undefined && summary.changes !== undefined && summary.changes !== null
-            ? summary.changes.total
+            ? summary.changes
             : null
           const detached = summary !== undefined && summary.detached === true
           const repoBranch = summary !== undefined && typeof summary.branch === 'string' && summary.branch !== ''
             ? summary.branch
             : null
+          const parts = changes !== null && typeof changes.modified === 'number' && typeof changes.deleted === 'number'
+            ? [
+              ['modified', 'M', changes.modified],
+              ['deleted', 'D', changes.deleted],
+              ['untracked', '?', changes.untracked],
+            ].filter(part => part[2] > 0)
+            : []
           return h('button', {
             key: repo.root,
             type: 'button',
@@ -1685,17 +1703,22 @@ window.__ModuleLoader__.load({
             title: repo.root,
             onClick: () => setRepoRoot(repo.root),
           },
-          h(FolderIcon, { size: 14 }),
+          h(RepoIcon, { size: 14 }),
           h('span', { className: 'gg-repo-row-name' }, repo.label || repo.name || repo.root),
+          parts.length > 0
+            ? h('span', { className: 'gg-repo-row-stats' },
+              parts.map(part => h('span', {
+                key: part[0],
+                className: `gg-repo-stat is-${part[0]}`,
+                title: `${t(`status.${part[0]}`)}: ${part[2]}`,
+                'aria-label': `${t(`status.${part[0]}`)}: ${part[2]}`,
+              }, `${part[1]}${part[2]}`)))
+            : changes !== null && changes.total === 0
+              ? h('span', { className: 'gg-repo-row-count is-clean', title: t('repo.changes') }, '0')
+              : changes !== null ? h('span', { className: 'gg-repo-row-count', title: t('repo.changes') }, String(changes.total)) : null,
           detached
             ? h('span', { className: 'gg-repo-row-branch' }, t('detached'))
-            : repoBranch !== null ? h('span', { className: 'gg-repo-row-branch', title: repoBranch }, repoBranch) : null,
-          changes === null
-            ? null
-            : h('span', {
-              className: `gg-repo-row-count${changes === 0 ? ' is-clean' : ''}`,
-              title: t('repo.changes'),
-            }, String(changes)))
+            : repoBranch !== null ? h('span', { className: 'gg-repo-row-branch', title: repoBranch }, repoBranch) : null)
         }))
 
       const refreshButton = h('button', {
@@ -1763,7 +1786,7 @@ window.__ModuleLoader__.load({
           : h(Fragment, null,
             backButton,
             h('span', { className: 'gg-repo', title: repoRoot },
-              h(FolderIcon, { size: 14 }),
+              h(RepoIcon, { size: 14 }),
               h('span', { className: 'gg-repo-name' }, repoName)),
             branchChip,
             aheadChip,
@@ -1927,8 +1950,12 @@ window.__ModuleLoader__.load({
 .gg-repo-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .gg-repo-row:focus-visible { outline:1px solid var(--dsw-alias-border-selected); outline-offset:-1px; }
 .gg-repo-row-name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
-.gg-repo-row-branch { flex:0 1 auto; min-width:0; max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:10px; }
-.gg-repo-row-count { flex:0 0 auto; margin-left:auto; padding:0 6px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; }
+.gg-repo-row-branch { flex:0 1 auto; min-width:0; max-width:110px; margin-left:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-repo-row-stats { flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; font-size:10px; font-weight:600; }
+.gg-repo-stat.is-modified { color:var(--dsw-alias-state-warn-primary); }
+.gg-repo-stat.is-deleted { color:var(--dsw-alias-state-error-primary); }
+.gg-repo-stat.is-untracked { color:var(--dsw-alias-state-success-primary); }
+.gg-repo-row-count { flex:0 0 auto; padding:0 6px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; }
 .gg-repo-row-count.is-clean { color:var(--dsw-alias-label-tertiary); font-weight:400; }
 .gg-icon-button { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .gg-icon-button:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }

@@ -576,6 +576,12 @@ async function summarizeRepository(repo, signal) {
     return { ...repo, error: cleanError(result.stderr) || 'git status failed' }
   }
   const status = parseStatus(result.stdout)
+  const counts = status.counts
+  let deleted = 0
+  for (const entry of status.entries) {
+    if (entry.kind === 'tracked' && (entry.indexKind === 'deleted' || entry.worktreeKind === 'deleted')) deleted += 1
+  }
+  const modified = Math.max(0, counts.total - counts.untracked - counts.conflicted - deleted)
   return {
     ...repo,
     branch: status.branch.head,
@@ -583,7 +589,7 @@ async function summarizeRepository(repo, signal) {
     upstream: status.branch.upstream,
     ahead: status.branch.ahead,
     behind: status.branch.behind,
-    changes: status.counts,
+    changes: { ...counts, modified, deleted },
   }
 }
 

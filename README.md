@@ -24,8 +24,8 @@ graph, and the working tree's uncommitted changes, without leaving the harness.
   local state.
 - **Several repositories**: the tab opens with a folder-style list of the
   repositories found in the workspace folder (three levels deep), each with its
-  branch and changed-file count. Open one for its graph; the back arrow returns
-  to the list.
+  branch and counts of modified, deleted, and untracked files. Open one for its
+  graph; the back arrow returns to the list.
 
 Open it from the right sidebar (**Git graph**) or with `Ctrl+Shift+G`
 (`Cmd+Shift+G`).
