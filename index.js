@@ -577,11 +577,14 @@ async function summarizeRepository(repo, signal) {
   }
   const status = parseStatus(result.stdout)
   const counts = status.counts
+  let created = counts.untracked
   let deleted = 0
   for (const entry of status.entries) {
-    if (entry.kind === 'tracked' && (entry.indexKind === 'deleted' || entry.worktreeKind === 'deleted')) deleted += 1
+    if (entry.kind !== 'tracked') continue
+    if (entry.indexKind === 'deleted' || entry.worktreeKind === 'deleted') deleted += 1
+    else if (entry.indexKind === 'added' || entry.worktreeKind === 'added') created += 1
   }
-  const modified = Math.max(0, counts.total - counts.untracked - counts.conflicted - deleted)
+  const edited = Math.max(0, counts.total - created - deleted)
   return {
     ...repo,
     branch: status.branch.head,
@@ -589,7 +592,7 @@ async function summarizeRepository(repo, signal) {
     upstream: status.branch.upstream,
     ahead: status.branch.ahead,
     behind: status.branch.behind,
-    changes: { ...counts, modified, deleted },
+    changes: { ...counts, created, edited, deleted },
   }
 }
 

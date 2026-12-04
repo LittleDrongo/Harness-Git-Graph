@@ -46,6 +46,9 @@ window.__ModuleLoader__.load({
       'repo.list': 'Repositories',
       'repo.all': 'All repositories',
       'repo.changes': 'Changed files',
+      'repo.new': 'New files',
+      'repo.edited': 'Edited files',
+      'repo.deleted': 'Deleted files',
       'filter.label': 'Filter branches',
       'filter.all': 'All branches',
       'filter.heads': 'Local branches',
@@ -136,6 +139,9 @@ window.__ModuleLoader__.load({
       'repo.list': 'Репозитории',
       'repo.all': 'Все репозитории',
       'repo.changes': 'Изменённые файлы',
+      'repo.new': 'Новые файлы',
+      'repo.edited': 'Редактированные файлы',
+      'repo.deleted': 'Удалённые файлы',
       'filter.label': 'Фильтр веток',
       'filter.all': 'Все ветки',
       'filter.heads': 'Локальные ветки',
@@ -226,6 +232,9 @@ window.__ModuleLoader__.load({
       'repo.list': '仓库列表',
       'repo.all': '所有仓库',
       'repo.changes': '更改的文件',
+      'repo.new': '新文件',
+      'repo.edited': '已编辑文件',
+      'repo.deleted': '已删除文件',
       'filter.label': '筛选分支',
       'filter.all': '所有分支',
       'filter.heads': '本地分支',
@@ -1689,12 +1698,15 @@ window.__ModuleLoader__.load({
           const repoBranch = summary !== undefined && typeof summary.branch === 'string' && summary.branch !== ''
             ? summary.branch
             : null
-          const parts = changes !== null && typeof changes.modified === 'number' && typeof changes.deleted === 'number'
+          const parts = changes !== null
+            && typeof changes.created === 'number'
+            && typeof changes.edited === 'number'
+            && typeof changes.deleted === 'number'
             ? [
-              ['modified', 'M', changes.modified],
-              ['deleted', 'D', changes.deleted],
-              ['untracked', '?', changes.untracked],
-            ].filter(part => part[2] > 0)
+              { kind: 'created', letter: 'A', count: changes.created, label: t('repo.new') },
+              { kind: 'edited', letter: 'M', count: changes.edited, label: t('repo.edited') },
+              { kind: 'deleted', letter: 'D', count: changes.deleted, label: t('repo.deleted') },
+            ].filter(part => part.count > 0)
             : []
           return h('button', {
             key: repo.root,
@@ -1708,11 +1720,11 @@ window.__ModuleLoader__.load({
           parts.length > 0
             ? h('span', { className: 'gg-repo-row-stats' },
               parts.map(part => h('span', {
-                key: part[0],
-                className: `gg-repo-stat is-${part[0]}`,
-                title: `${t(`status.${part[0]}`)}: ${part[2]}`,
-                'aria-label': `${t(`status.${part[0]}`)}: ${part[2]}`,
-              }, `${part[1]}${part[2]}`)))
+                key: part.kind,
+                className: `gg-repo-stat is-${part.kind}`,
+                title: `${part.label}: ${part.count}`,
+                'aria-label': `${part.label}: ${part.count}`,
+              }, `${part.letter}${part.count}`)))
             : changes !== null && changes.total === 0
               ? h('span', { className: 'gg-repo-row-count is-clean', title: t('repo.changes') }, '0')
               : changes !== null ? h('span', { className: 'gg-repo-row-count', title: t('repo.changes') }, String(changes.total)) : null,
@@ -1952,9 +1964,9 @@ window.__ModuleLoader__.load({
 .gg-repo-row-name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 .gg-repo-row-branch { flex:0 1 auto; min-width:0; max-width:110px; margin-left:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:10px; }
 .gg-repo-row-stats { flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; font-size:10px; font-weight:600; }
-.gg-repo-stat.is-modified { color:var(--dsw-alias-state-warn-primary); }
+.gg-repo-stat.is-created { color:var(--dsw-alias-state-success-primary); }
+.gg-repo-stat.is-edited { color:var(--dsw-alias-state-warn-primary); }
 .gg-repo-stat.is-deleted { color:var(--dsw-alias-state-error-primary); }
-.gg-repo-stat.is-untracked { color:var(--dsw-alias-state-success-primary); }
 .gg-repo-row-count { flex:0 0 auto; padding:0 6px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; }
 .gg-repo-row-count.is-clean { color:var(--dsw-alias-label-tertiary); font-weight:400; }
 .gg-icon-button { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
