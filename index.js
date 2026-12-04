@@ -45,6 +45,10 @@ const REPO_SCAN_SKIP = new Set([
   'venv', '__pycache__', '.cache', '.next', '.nuxt', 'dist', 'build',
   'out', 'target', 'vendor', 'coverage',
 ])
+/** How many repositories report their working-tree counts at once. */
+const OVERVIEW_CONCURRENCY = 4
+/** One working-tree read for the overview may take this long. */
+const OVERVIEW_TIMEOUT_MS = 8_000
 
 /** Short-lived response cache keyed by the request parameters. */
 const cache = new Map()
@@ -557,6 +561,83 @@ async function discoverRepositories(cwdInput, signal) {
 }
 
 /**
+ * Summarize one repository for the overview list: its branch and the counts of
+ * working-tree changes.
+ * @param {{ root: string }} repo - discovered repository.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<object>}
+ */
+async function summarizeRepository(repo, signal) {
+  const result = await runGit(repo.root, configured([
+    'status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z',
+  ]), signal, OVERVIEW_TIMEOUT_MS)
+  if (result.aborted) return { ...repo, aborted: true }
+  if (result.code !== 0) {
+    return { ...repo, error: cleanError(result.stderr) || 'git status failed' }
+  }
+  const status = parseStatus(result.stdout)
+  return {
+    ...repo,
+    branch: status.branch.head,
+    detached: status.branch.detached,
+    upstream: status.branch.upstream,
+    ahead: status.branch.ahead,
+    behind: status.branch.behind,
+    changes: status.counts,
+  }
+}
+
+/**
+ * Run one async worker over the items with a concurrency cap, keeping the order.
+ * @param {object[]} items - work items.
+ * @param {number} limit - parallel workers.
+ * @param {(item: object) => Promise<object>} worker - per-item work.
+ * @returns {Promise<object[]>}
+ */
+async function mapLimited(items, limit, worker) {
+  const results = new Array(items.length)
+  let cursor = 0
+  const run = async () => {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await worker(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return results
+}
+
+/**
+ * The repository overview: every repository the session folder exposes with
+ * its branch and changed-file count, for the tab's repository list.
+ * @param {URL} url - request URL.
+ * @param {AbortSignal | undefined} signal - cancels git.
+ * @returns {Promise<Response>}
+ */
+async function handleOverview(url, signal) {
+  const cwd = directoryParameter(url.searchParams)
+  if (cwd === undefined) return jsonResponse({ ok: false, code: 'bad-request', message: 'cwd must be an absolute directory' }, 400)
+  const base = resolve(cwd)
+  const key = `overview:${base}`
+  const cached = cache.get(key)
+  if (cached !== undefined && Date.now() - cached.time < CACHE_TTL_MS) return jsonResponse(cached.value)
+
+  const listed = await discoverRepositories(base, signal)
+  if (listed.ok !== true) return jsonResponse(listed)
+  const repos = await mapLimited(listed.repos, OVERVIEW_CONCURRENCY, repo => summarizeRepository(repo, signal))
+  if (signal !== undefined && signal.aborted) return jsonResponse({ ok: false, code: 'cancelled', message: 'Cancelled' })
+  const value = { ok: true, cwd: listed.cwd, root: listed.root, default: listed.default, repos, at: Date.now() }
+
+  cache.set(key, { time: Date.now(), value })
+  if (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next()
+    if (!oldest.done) cache.delete(oldest.value)
+  }
+  return jsonResponse(value)
+}
+
+/**
  * Collect the whole repository snapshot served to the browser.
  * @param {string} cwdInput - the Session's working directory.
  * @param {{ limit: number, branch: string | null, fresh: boolean }} options - request options.
@@ -1021,6 +1102,7 @@ async function handleRequest(request, server) {
   try {
     if (url.pathname === `${ROUTE}/fetch`) return await handleFetch(url, request.signal)
     if (url.pathname === `${ROUTE}/repos`) return await handleRepos(url, request.signal)
+    if (url.pathname === `${ROUTE}/overview`) return await handleOverview(url, request.signal)
     if (url.pathname === `${ROUTE}/data`) return await handleData(url, request.signal)
     if (url.pathname === `${ROUTE}/commit`) return await handleCommit(url, request.signal)
     if (url.pathname === `${ROUTE}/commit-diff`) return await handleCommitDiff(url, request.signal)

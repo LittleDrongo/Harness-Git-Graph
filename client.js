@@ -43,6 +43,9 @@ window.__ModuleLoader__.load({
       'shortcut.label': 'Open Git graph',
       'shortcut.noSession': 'Open a session with a working directory first',
       'repo.label': 'Repository',
+      'repo.list': 'Repositories',
+      'repo.all': 'All repositories',
+      'repo.changes': 'Changed files',
       'filter.label': 'Filter branches',
       'filter.all': 'All branches',
       'filter.heads': 'Local branches',
@@ -130,6 +133,9 @@ window.__ModuleLoader__.load({
       'shortcut.label': 'Открыть граф Git',
       'shortcut.noSession': 'Сначала откройте сессию с рабочей папкой',
       'repo.label': 'Репозиторий',
+      'repo.list': 'Репозитории',
+      'repo.all': 'Все репозитории',
+      'repo.changes': 'Изменённые файлы',
       'filter.label': 'Фильтр веток',
       'filter.all': 'Все ветки',
       'filter.heads': 'Локальные ветки',
@@ -217,6 +223,9 @@ window.__ModuleLoader__.load({
       'shortcut.label': '打开 Git 图谱',
       'shortcut.noSession': '请先打开带工作目录的会话',
       'repo.label': '仓库',
+      'repo.list': '仓库列表',
+      'repo.all': '所有仓库',
+      'repo.changes': '更改的文件',
       'filter.label': '筛选分支',
       'filter.all': '所有分支',
       'filter.heads': '本地分支',
@@ -1339,6 +1348,9 @@ window.__ModuleLoader__.load({
       const [reposError, setReposError] = useState(null)
       const [repoRoot, setRepoRoot] = useState('')
       const [reposTick, setReposTick] = useState(0)
+      // Branch and change counts per repository, for the repository list.
+      const [overview, setOverview] = useState(null)
+      const [overviewLoading, setOverviewLoading] = useState(false)
       const [focusIndex, setFocusIndex] = useState(0)
       const abortRef = useRef(null)
       const fetchAbortRef = useRef(null)
@@ -1366,6 +1378,7 @@ window.__ModuleLoader__.load({
         setRepos(null)
         setReposError(null)
         setRepoRoot('')
+        setOverview(null)
         setDiffExpanded(false)
         setDiffHeight(340)
         setFocusIndex(0)
@@ -1373,7 +1386,6 @@ window.__ModuleLoader__.load({
       }, [cwd])
 
       const refresh = useCallback(() => {
-        setSpin(true)
         setFetchError(null)
         setFetchNotice(false)
         setReposTick(value => value + 1)
@@ -1381,6 +1393,7 @@ window.__ModuleLoader__.load({
           setTick(value => value + 1)
           return
         }
+        setSpin(true)
         if (fetchAbortRef.current !== null) fetchAbortRef.current.abort()
         const controller = new AbortController()
         fetchAbortRef.current = controller
@@ -1434,8 +1447,7 @@ window.__ModuleLoader__.load({
             setReposError(null)
             setRepoRoot(current => {
               if (list.some(repo => repo.root === current)) return current
-              if (typeof payload.default === 'string' && list.some(repo => repo.root === payload.default)) return payload.default
-              return list.length > 0 ? list[0].root : ''
+              return list.length === 1 ? list[0].root : ''
             })
             return
           }
@@ -1459,12 +1471,37 @@ window.__ModuleLoader__.load({
         }
       }, [cwd, reposTick])
 
-      // A different repository starts from a clean view.
+      // The repository list shows one branch and working-tree count per
+      // repository. A Host without the overview route lists them without counts.
       useEffect(() => {
-        if (repoRoot === '') return
+        if (!cwd || repos === null || repos.length < 2 || repoRoot !== '') return undefined
+        const controller = new AbortController()
+        let alive = true
+        setOverviewLoading(true)
+        fetchJson('overview', { cwd }, controller.signal).then(payload => {
+          if (!alive) return
+          if (payload !== null && payload !== undefined && payload.ok === true && Array.isArray(payload.repos)) {
+            setOverview(payload)
+            return
+          }
+          setOverview(null)
+        }).catch(failure => {
+          if (!alive || (failure !== null && failure !== undefined && failure.name === 'AbortError')) return
+          setOverview(null)
+        }).finally(() => {
+          if (alive) setOverviewLoading(false)
+        })
+        return () => {
+          alive = false
+          controller.abort()
+        }
+      }, [cwd, repos, repoRoot, reposTick, tick])
+
+      // A different repository starts from a clean view; the repository list
+      // drops any open graph, detail pane, or diff.
+      useEffect(() => {
         setData(null)
         setError(null)
-        setLoading(true)
         setBranch('')
         setLimit(INITIAL_LIMIT)
         setSelectedCommit(null)
@@ -1472,6 +1509,7 @@ window.__ModuleLoader__.load({
         setWipDiff(null)
         setFocusIndex(0)
         lastHashRef.current = null
+        if (repoRoot !== '') setLoading(true)
       }, [repoRoot])
 
       useEffect(() => {
@@ -1599,11 +1637,15 @@ window.__ModuleLoader__.load({
       const heads = data === null ? [] : data.refs.heads
       const remotes = data === null ? [] : data.refs.remotes
       const atLimit = limit >= MAX_LIMIT
-      const repoName = data !== null
-        ? data.repo.name
-        : repos !== null && repos.length === 1
-          ? repos[0].label || repos[0].name
-          : repos !== null && repos.length === 0 ? t('repo.label') : t('loading')
+      const currentRepo = repos !== null && repoRoot !== '' ? repos.find(repo => repo.root === repoRoot) : undefined
+      const repoName = currentRepo !== undefined && currentRepo.label !== undefined && currentRepo.label !== ''
+        ? currentRepo.label
+        : data !== null
+          ? data.repo.name
+          : repos === null || repos.length === 0 ? t('repo.label') : t('loading')
+      // Several repositories open on a list of them; one repository opens its
+      // graph directly. The back arrow returns from a repository to that list.
+      const listMode = repos !== null && repos.length > 1 && repoRoot === ''
       // What replaces the graph while discovery, loading, or an error is in
       // effect; null shows the changes card, the commits, and the footer.
       const placeholder = repos === null
@@ -1620,6 +1662,90 @@ window.__ModuleLoader__.load({
               ? h(ErrorView, { error, t, onRetry: refresh })
               : data === null ? h(EmptyView, { label: t('empty') }) : null
 
+      const summaryByRoot = new Map()
+      if (overview !== null && Array.isArray(overview.repos)) {
+        for (const entry of overview.repos) {
+          if (entry !== null && entry !== undefined && typeof entry.root === 'string') summaryByRoot.set(entry.root, entry)
+        }
+      }
+      const repoList = repos === null ? null : h('div', { className: 'gg-repo-rows' },
+        repos.map(repo => {
+          const summary = summaryByRoot.get(repo.root)
+          const changes = summary !== undefined && summary.changes !== undefined && summary.changes !== null
+            ? summary.changes.total
+            : null
+          const detached = summary !== undefined && summary.detached === true
+          const repoBranch = summary !== undefined && typeof summary.branch === 'string' && summary.branch !== ''
+            ? summary.branch
+            : null
+          return h('button', {
+            key: repo.root,
+            type: 'button',
+            className: 'gg-repo-row',
+            title: repo.root,
+            onClick: () => setRepoRoot(repo.root),
+          },
+          h(FolderIcon, { size: 14 }),
+          h('span', { className: 'gg-repo-row-name' }, repo.label || repo.name || repo.root),
+          detached
+            ? h('span', { className: 'gg-repo-row-branch' }, t('detached'))
+            : repoBranch !== null ? h('span', { className: 'gg-repo-row-branch', title: repoBranch }, repoBranch) : null,
+          changes === null
+            ? null
+            : h('span', {
+              className: `gg-repo-row-count${changes === 0 ? ' is-clean' : ''}`,
+              title: t('repo.changes'),
+            }, String(changes)))
+        }))
+
+      const refreshButton = h('button', {
+        type: 'button',
+        className: 'gg-icon-button',
+        onClick: refresh,
+        title: t('refresh'),
+        'aria-label': t('refresh'),
+        disabled: fetching || fetchingRemote || (listMode && overviewLoading),
+      }, spin || fetchingRemote || (listMode && overviewLoading) ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))
+
+      const branchFilter = data !== null
+        ? h('select', {
+          className: 'gg-select',
+          value: branch,
+          title: t('filter.label'),
+          'aria-label': t('filter.label'),
+          onChange: event => setBranch(event.target.value),
+        },
+        h('option', { value: '' }, t('filter.all')),
+        heads.length > 0
+          ? h('optgroup', { label: t('filter.heads') },
+            heads.map(ref => h('option', { key: `head:${ref.name}`, value: ref.name }, ref.name)))
+          : null,
+        remotes.length > 0
+          ? h('optgroup', { label: t('filter.remotes') },
+            remotes.map(ref => h('option', { key: `remote:${ref.name}`, value: ref.name }, ref.name)))
+          : null)
+        : null
+
+      const backButton = repos !== null && repos.length > 1
+        ? h('button', {
+          type: 'button',
+          className: 'gg-icon-button',
+          onClick: () => setRepoRoot(''),
+          title: t('repo.all'),
+          'aria-label': t('repo.all'),
+        }, h(BackIcon))
+        : null
+
+      const branchChip = head !== null && head.branch !== null
+        ? h('span', { className: 'gg-branch', title: head.branch }, head.branch)
+        : head !== null && head.detached ? h('span', { className: 'gg-branch' }, t('detached')) : null
+
+      const aheadChip = head !== null && (head.ahead > 0 || head.behind > 0)
+        ? h('span', { className: 'gg-ahead gg-ahead-toolbar' },
+          head.ahead > 0 ? h('span', null, `↑ ${t('ahead', { n: head.ahead })}`) : null,
+          head.behind > 0 ? h('span', null, `↓ ${t('behind', { n: head.behind })}`) : null)
+        : null
+
       // The graph stays mounted while a detail pane is open, so closing the
       // pane restores the list's scroll and focus instead of re-reading it.
       const graphView = h('div', {
@@ -1627,62 +1753,29 @@ window.__ModuleLoader__.load({
         ref: rootRef,
       },
       h('div', { className: 'gg-toolbar' },
-        repos !== null && repos.length > 1
-          ? h('select', {
-            className: 'gg-select gg-repo-select',
-            value: repoRoot,
-            title: t('repo.label'),
-            'aria-label': t('repo.label'),
-            onChange: event => setRepoRoot(event.target.value),
-          }, repos.map(repo => h('option', {
-            key: repo.root,
-            value: repo.root,
-            title: repo.root,
-          }, repo.label || repo.name || repo.root)))
-          : h('span', { className: 'gg-repo', title: repoRoot },
-            h(BranchIcon, { size: 14 }),
-            h('span', { className: 'gg-repo-name' }, repoName)),
-        head !== null && head.branch !== null
-          ? h('span', { className: 'gg-branch', title: head.branch }, head.branch)
-          : head !== null && head.detached
-            ? h('span', { className: 'gg-branch' }, t('detached'))
-            : null,
-        head !== null && (head.ahead > 0 || head.behind > 0)
-          ? h('span', { className: 'gg-ahead gg-ahead-toolbar' },
-            head.ahead > 0 ? h('span', null, `↑ ${t('ahead', { n: head.ahead })}`) : null,
-            head.behind > 0 ? h('span', null, `↓ ${t('behind', { n: head.behind })}`) : null)
-          : null,
-        h('span', { className: 'gg-toolbar-spacer' }),
-        data !== null
-          ? h('select', {
-            className: 'gg-select',
-            value: branch,
-            title: t('filter.label'),
-            'aria-label': t('filter.label'),
-            onChange: event => setBranch(event.target.value),
-          },
-          h('option', { value: '' }, t('filter.all')),
-          heads.length > 0
-            ? h('optgroup', { label: t('filter.heads') },
-              heads.map(ref => h('option', { key: `head:${ref.name}`, value: ref.name }, ref.name)))
-            : null,
-          remotes.length > 0
-            ? h('optgroup', { label: t('filter.remotes') },
-              remotes.map(ref => h('option', { key: `remote:${ref.name}`, value: ref.name }, ref.name)))
-            : null)
-          : null,
-        h('button', {
-          type: 'button',
-          className: 'gg-icon-button',
-          onClick: refresh,
-          title: t('refresh'),
-          'aria-label': t('refresh'),
-          disabled: fetching || fetchingRemote,
-        }, spin || fetchingRemote ? h('span', { className: 'gg-spinner gg-spinner-small' }) : h(RefreshIcon))),
-      h('div', { className: 'gg-scroll', ref: scrollRef },
-        placeholder !== null
-          ? placeholder
+        listMode
+          ? h(Fragment, null,
+            h('span', { className: 'gg-repo' },
+              h(FolderIcon, { size: 14 }),
+              h('span', { className: 'gg-repo-name' }, t('repo.list'))),
+            h('span', { className: 'gg-toolbar-spacer' }),
+            refreshButton)
           : h(Fragment, null,
+            backButton,
+            h('span', { className: 'gg-repo', title: repoRoot },
+              h(FolderIcon, { size: 14 }),
+              h('span', { className: 'gg-repo-name' }, repoName)),
+            branchChip,
+            aheadChip,
+            h('span', { className: 'gg-toolbar-spacer' }),
+            branchFilter,
+            refreshButton)),
+      h('div', { className: 'gg-scroll', ref: scrollRef },
+        listMode
+          ? repoList
+          : placeholder !== null
+            ? placeholder
+            : h(Fragment, null,
             fetchNotice
               ? h('div', { className: 'gg-fetch-note', role: 'status' }, t('fetch.done'))
               : null,
@@ -1829,7 +1922,14 @@ window.__ModuleLoader__.load({
 .gg-branch { display:inline-flex; align-items:center; max-width:160px; padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gg-toolbar-spacer { flex:1 1 auto; }
 .gg-select { max-width:150px; height:24px; border-radius:6px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); font:inherit; font-size:11px; padding:0 4px; }
-.gg-repo-select { max-width:200px; font-weight:600; }
+.gg-repo-rows { display:flex; flex-direction:column; padding:4px 0; }
+.gg-repo-row { display:flex; align-items:center; gap:8px; width:100%; padding:8px 10px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.gg-repo-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+.gg-repo-row:focus-visible { outline:1px solid var(--dsw-alias-border-selected); outline-offset:-1px; }
+.gg-repo-row-name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.gg-repo-row-branch { flex:0 1 auto; min-width:0; max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:10px; }
+.gg-repo-row-count { flex:0 0 auto; margin-left:auto; padding:0 6px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; }
+.gg-repo-row-count.is-clean { color:var(--dsw-alias-label-tertiary); font-weight:400; }
 .gg-icon-button { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; }
 .gg-icon-button:hover:not(:disabled) { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
 .gg-icon-button:disabled { opacity:.6; cursor:default; }

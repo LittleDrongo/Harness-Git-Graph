@@ -22,9 +22,10 @@ graph, and the working tree's uncommitted changes, without leaving the harness.
   visible.
 - **Branch filter**, refresh from the remotes, and a 10-second auto-refresh of
   local state.
-- **Several repositories**: when the workspace folder holds more than one
-  repository (searched three levels deep), a picker in the toolbar switches the
-  whole view between them.
+- **Several repositories**: the tab opens with a folder-style list of the
+  repositories found in the workspace folder (three levels deep), each with its
+  branch and changed-file count. Open one for its graph; the back arrow returns
+  to the list.
 
 Open it from the right sidebar (**Git graph**) or with `Ctrl+Shift+G`
 (`Cmd+Shift+G`).

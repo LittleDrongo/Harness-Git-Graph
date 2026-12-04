@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Git graph",
-    "description": "Adds a Git graph tab to the right sidebar: every local and remote branch, the commit graph, and the working tree's uncommitted changes, with commit details and diffs. Switches between the repositories found in the folder."
+    "description": "Adds a Git graph tab to the right sidebar: every local and remote branch, the commit graph, and the working tree's uncommitted changes, with commit details and diffs. Lists the repositories found in the folder with their changed-file counts."
   }
 }
