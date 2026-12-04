@@ -1703,9 +1703,9 @@ window.__ModuleLoader__.load({
             && typeof changes.edited === 'number'
             && typeof changes.deleted === 'number'
             ? [
-              { kind: 'created', letter: 'A', count: changes.created, label: t('repo.new') },
-              { kind: 'edited', letter: 'M', count: changes.edited, label: t('repo.edited') },
-              { kind: 'deleted', letter: 'D', count: changes.deleted, label: t('repo.deleted') },
+              { kind: 'created', count: changes.created, label: t('repo.new') },
+              { kind: 'edited', count: changes.edited, label: t('repo.edited') },
+              { kind: 'deleted', count: changes.deleted, label: t('repo.deleted') },
             ].filter(part => part.count > 0)
             : []
           return h('button', {
@@ -1724,7 +1724,7 @@ window.__ModuleLoader__.load({
                 className: `gg-repo-stat is-${part.kind}`,
                 title: `${part.label}: ${part.count}`,
                 'aria-label': `${part.label}: ${part.count}`,
-              }, `${part.letter}${part.count}`)))
+              }, String(part.count))))
             : changes !== null && changes.total === 0
               ? h('span', { className: 'gg-repo-row-count is-clean', title: t('repo.changes') }, '0')
               : changes !== null ? h('span', { className: 'gg-repo-row-count', title: t('repo.changes') }, String(changes.total)) : null,
@@ -1963,7 +1963,7 @@ window.__ModuleLoader__.load({
 .gg-repo-row:focus-visible { outline:1px solid var(--dsw-alias-border-selected); outline-offset:-1px; }
 .gg-repo-row-name { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 .gg-repo-row-branch { flex:0 1 auto; min-width:0; max-width:110px; margin-left:auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:10px; }
-.gg-repo-row-stats { flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; font-size:10px; font-weight:600; }
+.gg-repo-row-stats { flex:0 0 auto; display:inline-flex; align-items:center; gap:8px; font-size:10px; font-weight:600; }
 .gg-repo-stat.is-created { color:var(--dsw-alias-state-success-primary); }
 .gg-repo-stat.is-edited { color:var(--dsw-alias-state-warn-primary); }
 .gg-repo-stat.is-deleted { color:var(--dsw-alias-state-error-primary); }
